@@ -24,6 +24,14 @@ kernel (the socket peer's uid).
   {"v": 1, "id": "...", "op": "client"}                            (the client bundle, for self-update)
   {"v": 1, "id": "...", "op": "secret", "project": "hello", "name": "API_TOKEN", "value": "..."}
                        (stages a new value; it goes live only with a release the owner approves)
+  {"v": 1, "id": "...", "op": "snapshot", "project": "hello", "target": "prod",
+   "snapshot": "<name>"[, "reason": "<one line, 1..200 characters>"]}
+                       (a data snapshot the live release declares; pull only until S4)
+  {"v": 1, "id": "...", "op": "snapshot-list", "project": "hello", "target": "prod"}
+  {"v": 1, "id": "...", "op": "snapshot-status", "project": "hello", "target": "prod",
+   "snapshot_id": "<8 hex>"}
+  {"v": 1, "id": "...", "op": "snapshot-rm", ...same as snapshot-status}
+                       (docs/PLAN-snapshot.md; a box sees only its own snapshots, huta's facts)
 
 Every answer carries "huta": the host's installed revision, so a client can tell it is outdated.
 """
@@ -35,7 +43,8 @@ import re
 
 MAX_REQUEST = 16 * 1024
 OPS = {"submit", "status", "log", "jobs", "logs", "egress-log", "traffic", "crashes", "diag",
-       "credentials", "client", "secret"}
+       "credentials", "client", "secret", "snapshot", "snapshot-list", "snapshot-status",
+       "snapshot-rm"}
 MAX_SECRET = 8 * 1024    # characters; the client also checks the encoded request fits MAX_REQUEST
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 FIELDS = {
@@ -51,11 +60,15 @@ FIELDS = {
     "credentials": set(),          # push only: the box's own registry login
     "client": set(),               # the client this host would install (huta self-update)
     "secret": {"project", "name", "value"},   # stage a value for a secret the registry names
+    "snapshot": {"project", "target", "snapshot"},   # ask for a data snapshot (snapdeliver.py)
+    "snapshot-list": {"project", "target"},          # this box's snapshots of the target
+    "snapshot-status": {"project", "target", "snapshot_id"},
+    "snapshot-rm": {"project", "target", "snapshot_id"},
 }
 OPTIONAL = {"submit": {"digest", "images"},  # push: the digest the box pushed; several images
             "logs": {"since", "until", "grep", "tail", "slot", "release", "job", "component"},
             "egress-log": {"since", "until"}, "traffic": {"since", "until"},
-            "crashes": {"since"}}
+            "crashes": {"since"}, "snapshot": {"reason"}}
 WHEN = r"\d{1,6}[smhd]|\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?Z?"   # = logs.WHEN_PATTERN
 PUSH_ONLY = {"credentials"}
 ID = re.compile(r"[0-9a-f]{16}")
@@ -124,6 +137,11 @@ def parse(raw: bytes) -> dict:
     _str(d, "job", NAME.pattern)
     _str(d, "component", NAME.pattern)
     _str(d, "diag", NAME.pattern)
+    _str(d, "snapshot", NAME.pattern)   # = cfg's [[snapshot]] name rule (NAME_RE, ≤ 31)
+    _str(d, "snapshot_id", r"[0-9a-f]{8}")
+    # The box's note to the owner: the full check (format/bidi characters, redaction) is
+    # snapdeliver.check_reason on the host; this only turns away obviously bad shapes.
+    _str(d, "reason", r"[^\x00-\x1f\x7f]{1,200}")
     # A plain substring, matched after redaction: no pattern language to hang or probe with.
     _str(d, "grep", r"[^\x00-\x1f\x7f]{1,200}")
     if "tail" in d and not (type(d["tail"]) is int and 1 <= d["tail"] <= 5000):

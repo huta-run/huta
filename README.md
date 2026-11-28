@@ -24,6 +24,9 @@ volume with consistent backups shipped off the server, its own Postgres, schema 
 (exclusive or online, with restore points and restore plans), scheduled jobs, smoke checks with
 an automatic switch back, taking over a live site's vhost, gateways for services huta doesn't
 run, and publishing to Cloudflare Pages and Workers (`docs/DESIGN-v1.md`, `docs/DESIGN-v2.md`).
+Data snapshots (`docs/PLAN-snapshot.md`): a dev box on the pull transport can get a copy of a
+target's data made by the repo's own sanitize command, approved by the owner file by file;
+delivery over push and Postgres targets are planned.
 Monitoring hooks (`docs/PLAN-monitoring.md`) are being built: the remote resources exist,
 the rest is planned. Running in production on one host.
 

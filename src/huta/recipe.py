@@ -657,7 +657,7 @@ def _snapshot_sweep(platform: Platform, st, project: Project, t: Target, log) ->
                                      (project.name, t.name)).fetchone():
             return
         from . import snapshot as SN
-        SN.sweep(platform, st, project.name, t.name, log=log)
+        SN.sweep(platform, st, project.name, t.name, log=log, registry={project.name: project})
     except Exception as e:  # noqa: BLE001
         log(f"snapshot sweep: {type(e).__name__}: {e}")
 

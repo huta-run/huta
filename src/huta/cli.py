@@ -202,6 +202,12 @@ def cmd_edge(a):
 def _approve_plan(platform, registry, st, pid: str, via: str, confirmed: bool = False) -> int:
     """Approve and apply a plan that is not a release (DESIGN-v2 §0: infra and restore)."""
     r = st.plan_row(pid)
+    if r["kind"] == "snapshot":
+        # Its own lock only: never the target lock, never reconcile (docs/PLAN-snapshot.md).
+        from . import snapdeliver as SD
+        state = SD.approve(platform, registry, st, pid, via, log=say)
+        say(f"outcome: {state}")
+        return 0 if state == S.SNAP_DELIVERED else 1
     project = registry[r["project"]]
     t = target_of(project, r["target"], gateway_ok=True)
     with st.lock(project.name, t.name, wait=300):
@@ -1004,6 +1010,11 @@ def cmd_approve(a):
 def cmd_reject(a):
     platform, registry, st = ctx()
     p = st.plan_row(a.release)
+    if p and p["kind"] == "snapshot":
+        from . import snapdeliver as SD
+        SD.reject(platform, st, a.release, "on the host", log=say)
+        say("rejected")
+        return 0
     if p:
         with st.lock(p["project"], p["target"]):
             st.plan_transition(a.release, S.PLANNED, S.REJECTED, "rejected on the CLI")
@@ -1125,6 +1136,68 @@ def _rollback_press(platform, project, st, t, rid: str) -> int:
         raise
 
 
+SNAPSHOT_FINAL = ("delivered", "deleted", "failed", "rejected", "expired", "needs-human")
+
+
+def _snapshot_line(v: dict) -> str:
+    """One snapshot as a box sees it, from box_view only (huta's facts, never output)."""
+    line = f"{v['id']}  {v['name']}  {v['state']}"
+    if v.get("refusal"):
+        line += f" ({v['refusal']})"
+    if v.get("size"):
+        line += f"  {v['size']} bytes"
+    if v.get("path"):
+        line += f"  {v['path']} in the outbox"
+    return line
+
+
+def _snapshot_request(platform, st, project, t, req: dict, transport: str, box: str) -> dict:
+    """The box's snapshot ops (docs/PLAN-snapshot.md, S3). The project grant is checked
+    already. Answers carry only snapdeliver.box_view: never the command's output, events,
+    the reason or another box's rows; another box's id reads like a missing one."""
+    from . import snapdeliver as SD
+    from . import snapshot as SN
+    op = req["op"]
+    try:
+        # Best effort and try-lock: a busy target is skipped (its process finishes it).
+        SN.sweep(platform, st, project.name, t.name, registry={project.name: project})
+    except Exception as e:  # noqa: BLE001 — the sweep never fails a request
+        st.event("snapshot-cleanup-failed", f"box-request sweep: {type(e).__name__}"[:300],
+                 None, project.name, t.name)
+    if op == "snapshot":
+        r = SD.request(platform, st, project, t, req["snapshot"], box, transport,
+                       req.get("reason", ""))
+        sid, state = r["id"], r["state"]
+        poll = f"huta snapshot status {project.name} {t.name} {sid}"
+        text = (f"snapshot {req['snapshot']} of {project.name}/{t.name}: {sid} ({state})"
+                + (", already asked for" if r["repeat"] else ""))
+        if state in SNAPSHOT_FINAL:
+            nxt = f"it ended {state}; see `{poll}`"
+        else:
+            nxt = ("the host prepares it (this can take minutes), then waits for the owner's "
+                   f"approval; check with `{poll}`")
+        return {"ok": True, "snapshot_id": sid, "state": state, "repeat": r["repeat"],
+                "text": text, "next": nxt}
+    if op == "snapshot-list":
+        views = [SD.box_view(platform, row)
+                 for row in SD.box_rows(st, project.name, t.name, box, transport)]
+        st.event("snapshot-read", f"box {box} ({transport}): list → {len(views)} snapshots",
+                 None, project.name, t.name)
+        return {"ok": True, "snapshots": views}
+    sid = req["snapshot_id"]
+    row = SD.box_row(st, sid, box, transport)
+    if (row["project"], row["target"]) != (project.name, t.name):
+        raise RuntimeError(f"no snapshot {sid} for box {box}")   # = box_row's own refusal
+    if op == "snapshot-status":
+        v = SD.box_view(platform, row)
+        st.event("snapshot-read", f"box {box} ({transport}): status of {sid}", None,
+                 project.name, t.name)
+        return {"ok": True, "snapshot": v, "text": _snapshot_line(v)}
+    state = SD.box_remove(platform, st, sid, box, transport)
+    return {"ok": True, "snapshot_id": sid, "state": state,
+            "text": f"snapshot {sid}: {state}"}
+
+
 def handle_request(platform, registry, st, req: dict, transport: str, box: str) -> dict:
     """One validated request from a dev box (proto.parse). Returns the answer body.
     transport: "pull" (box = the Incus container) or "push" (box = name from the ssh key)."""
@@ -1199,6 +1272,8 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
                  None, project.name, None)
         return {"ok": True, "text": res["text"], "truncated": res["truncated"]}
     t = target_of(project, req["target"], gateway_ok=op == "traffic")
+    if op.startswith("snapshot"):
+        return _snapshot_request(platform, st, project, t, req, transport, box)
     if op in ("egress-log", "traffic", "crashes"):
         from . import observe as O
         if op == "egress-log":
@@ -1422,6 +1497,8 @@ def approve_minutes(r) -> int:
     """How long the approval unit may run: the release's own worst case (migration, health
     wait, drain, copy) plus margin, never less than 20 minutes (DESIGN-v2 §0)."""
     if "kind" in r.keys():                     # a plan, not a release
+        if r["kind"] == "snapshot":
+            return 30                           # a copy of up to 2 GiB into the outbox
         return 6 * 60 if r["kind"] in ("restore", "postgres") else 20
     try:
         plan = json.loads(r["plan"])
@@ -1480,7 +1557,12 @@ def cmd_press(a):
                             f"--property=TimeoutStartSec={approve_minutes(r)}min",
                             "/usr/local/sbin/huta", "approve", rid, "--via", "telegram"],
                            check=True, capture_output=True, timeout=20)
-            toast, ok = f"Deploying {name}…", True
+            toast, ok = (f"Sending {name}…" if pr and pr["kind"] == "snapshot"
+                         else f"Deploying {name}…"), True
+        elif pr and pr["kind"] == "snapshot":
+            from . import snapdeliver as SD
+            SD.reject(platform, st, rid, "with the Telegram button", log=say)
+            toast, ok = f"Rejected {name}", True
         else:
             with st.lock(r["project"], r["target"]):
                 if pr:
@@ -1494,14 +1576,20 @@ def cmd_press(a):
         # Mark it, so status doesn't keep showing "planned" (site agent's review).
         try:
             pr = st.plan_row(e.rid)
-            r = pr or st.release(e.rid)
-            with st.lock(r["project"], r["target"]):
-                if pr:
-                    st.plan_transition(e.rid, S.PLANNED, S.SUPERSEDED, "approval expired (30 min)")
-                else:
-                    st.transition(e.rid, S.PLANNED, S.SUPERSEDED, "approval expired (30 min)")
-            retire_buttons(platform, st, e.rid)
-            tell(platform, st, e.rid)
+            if pr and pr["kind"] == "snapshot":
+                # Its own lock; expiry removes its files and edits its message.
+                from . import snapdeliver as SD
+                SD.expire(platform, st, e.rid, log=say)
+            else:
+                r = pr or st.release(e.rid)
+                with st.lock(r["project"], r["target"]):
+                    if pr:
+                        st.plan_transition(e.rid, S.PLANNED, S.SUPERSEDED,
+                                           "approval expired (30 min)")
+                    else:
+                        st.transition(e.rid, S.PLANNED, S.SUPERSEDED, "approval expired (30 min)")
+                retire_buttons(platform, st, e.rid)
+                tell(platform, st, e.rid)
         except Exception:  # noqa: BLE001
             pass
         toast = str(e)[:180]

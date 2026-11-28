@@ -367,13 +367,20 @@ timeout = "2m"
 | `timeout` | string | `"10m"` | for `cmd`; at most `30m` (`check` has 5m) |
 | `component` | string | the one that mounts the data | whose image and limits; with a database, the public component |
 
-Only with `[state] kind = "data"` or `"postgres"`. A dev box will be able to ask for a copy of
-the target's data made by this command, approved by the owner with one tap (*planned*:
-asking, preparing and delivering; see docs/PLAN-snapshot.md). The command will run on the last
-backup copy, mounted read-only at the component's data path, without network or secrets, and
-write its result to `/snapshot` (so the data path may not be or contain `/snapshot`). With a
-database, it will change a throwaway copy in place through `DATABASE_URL`. huta does not know
-what personal data is: removing it is this command's job. Adding, changing or removing one is
+Only with `[state] kind = "data"` or `"postgres"`. A dev box asks for a copy of the target's
+data made by this command (`huta snapshot request`, [commands.md](commands.md)), and the owner
+approves the resulting file with one tap. The command runs in the image of the release that
+was live when the box asked, on the last backup copy, mounted read-only at the component's
+data path, without network or secrets (env: the component's non-secret `env`, `RELEASE_SHA`,
+`HUTA_PROJECT`, `HUTA_TARGET`, `HUTA_SNAPSHOT`, `HUTA_SNAPSHOT_OUT=/snapshot`), and writes its
+result to `/snapshot` (so the data path may not be or contain `/snapshot`). `check` then runs
+with `/snapshot` read-only. The result may hold only regular files and directories with names
+of `[A-Za-z0-9._-]` (no leading `-`), at most 16 levels deep and 100 000 entries, and must
+contain no secret value of the project; packed, it must fit the host's `max`. Postgres
+targets are *planned*: there the command will change a throwaway copy in place through
+`DATABASE_URL`. huta does not know what personal data is: removing it is this command's job.
+For SQLite, write the result with `VACUUM INTO` (deleted rows stay in a copied file's free
+pages). Adding, changing or removing one is
 shown in the release plan on its own 📦 line with the commands (on a target the host allows
 snapshots for; elsewhere the section does nothing), and such a release always needs the
 owner's tap.
@@ -551,7 +558,7 @@ see each other: the box is the unit huta can tell apart.
 | `matomo` | int | | a Matomo site id to use instead of making one (needs `monitor.analytics`) |
 | `watch` | table | | a watch window after each release (needs `monitor`): `window` (5m..2h, default the host's, 15m), `new_issues` (default 1; 0: off), `events` (default 10; 0: off), `factor` (default 3.0), `on_degraded` (`"notify"` only; `"rollback"` is *planned*) |
 | `components.<name>.monitor_env` | bool | `false` | this component also gets the monitoring variables (the public one always does) |
-| `snapshot` | table | | data snapshots for dev boxes (needs `data` or `postgres`; asking for one is *planned*): `max` packed size (1m..2g, default `200m`), `keep` how long a delivered copy stays on the host (1m..7d, default `24h`), `per_day` accepted requests a day, failures included (1..24, default 4), `scratch` work space (64m..16g, at least `max`, default `2g`), `max_age` refuse an older backup copy (optional), `canaries` names of secret files no target uses whose values must never appear in a snapshot (ASCII, at least 8 characters, matched in any case; a missing one refuses every snapshot) |
+| `snapshot` | table | | data snapshots for dev boxes (needs `data` or `postgres`; snapshots of `postgres` targets and delivery over push are *planned*; pull needs `[transport.pull] owner_gid` in `huta.toml`): `max` packed size (1m..2g, default `200m`), `keep` how long a delivered copy stays on the host (1m..7d, default `24h`), `per_day` accepted requests a day, failures included (1..24, default 4), `scratch` work space (64m..16g, at least `max`, default `2g`), `max_age` refuse an older backup copy (optional), `canaries` names of secret files no target uses whose values must never appear in a snapshot (ASCII, at least 8 characters, matched in any case; a missing one refuses every snapshot) |
 | `legacy.<name>` | table | | project level: `unit` (`*.service`), `env_file` (absolute; required), `crashes` (optional); the name may not also be a target |
 | `logs` | table | `{days=7, max="200m", boxes=true, jobs=false}` | `days` 1..90, `max` 16m..20g; `boxes`: the project's boxes may read the slots' logs; `jobs`: and the jobs' output |
 | `adopt` | string | | a file name in Caddy's sites directory (`*.caddy`) |

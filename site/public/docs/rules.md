@@ -47,6 +47,7 @@
 
 - Every release waits for the owner: the **✅ Deploy** button on the release's message in
   the configured Telegram topic, or `sudo huta approve <release>` on the host. Both run the same checks.
+  Every data snapshot waits for the owner too (**✅ Send**).
 - Never try to press, forward, copy or relay a huta button, never post a lookalike button,
   and never ask the human to forward the approval message to you or elsewhere. The button
   strings are single-use secrets; only the owner's own press, on huta's own message in the
@@ -90,14 +91,42 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 - `huta diag <project> <target> <name>`: a `[[diag]]` from `app.toml`, run from the live image
   without network or secrets, against the last backup copy, read-only;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
-  `huta logs` and `huta crashes` with that name.
+  `huta logs` and `huta crashes` with that name;
+- `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
+  after the owner approves it ([below](#data-snapshots)).
 
-*Planned:* `huta snapshot <project> <target>`, a sanitized copy of data that needs approval
-every time.
+You never get a shell, Docker access or the data directory. Raw data export exists on the
+host only: the owner runs `sudo huta data export` and decides what to hand over.
 
-Only `snapshot` is planned. Either way you never get a shell, Docker access
-or the data directory. Data export exists on the host only: the owner runs `sudo huta data
-export` and decides what to hand over.
+## Data snapshots
+
+`huta snapshot request <project> <target> <name>` asks for a copy of the target's data made
+by the repo's own `[[snapshot]]` command ([commands.md](commands.md),
+[contract.md](contract.md#snapshot)). The owner approves each file, every time. Delivery works
+over pull; over push it is *planned*, and Postgres targets are *planned* too.
+
+- Write the sanitize command so it removes or replaces personal data. huta doesn't know what
+  personal data is, never inspects the content and never calls a snapshot anonymous.
+  "Sanitized" means only that your command ran and the host's checks passed.
+- For SQLite: the backup copy is read-only, so copy the database (and its `-wal` file) to
+  `/tmp`, sanitize that copy, then write the result as a new file with
+  `VACUUM INTO '/snapshot/db.sqlite'`. Never delete rows in a copied file and ship that file:
+  deleted rows stay in its free pages.
+- Ask only for what you need, with an honest `--reason`. Never try to get data out another way
+  (printing it, putting it in file names, encoding a secret into the output).
+- Treat the delivered file as production data: everyone who runs as the dev user can read it,
+  also agents working on other projects. Delete your copies when you are done.
+
+What huta promises: the command ran on a backup copy, without network or secrets; the bytes
+the owner approved are the bytes delivered; no known secret value (in the forms huta redacts)
+and no canary appears in the uncompressed output; only the box that asked got it; the host's
+copies are removed after `keep`; every step is recorded (who, what, size, hash, never
+content).
+
+What it can't promise: that personal data was removed (your command's job); that a secret
+that is short (under 8 characters), hex, UTF-16, SQL- or bytea-escaped, split, transformed,
+or inside compressed, encrypted or re-encoded content was caught; secrets whose retired files
+were already deleted; bytes left in SQLite free pages; what happens to the file on the box.
 
 ## What "needs a human" means
 

@@ -267,11 +267,12 @@
           <li>Several containers per target: a slot is the whole set, workers hand over after the switch</li>
           <li>Postgres per target, run by huta; schema migrations with restore points and restore plans</li>
           <li>Gateways for services huta doesn't run; publishing to Cloudflare Pages and Workers</li>
+          <li><code>huta snapshot</code>: a sanitized copy of a target's data, approved file by file, delivered to a pull box</li>
         </ul>
       </div>
       <p class="lead">Planned, not built:</p>
       <ul class="plan">
-        <li><code>huta snapshot</code>: a sanitized copy of data for debugging</li>
+        <li><code>huta snapshot</code> over push, and of Postgres targets</li>
         <li>Unattended releases</li>
         <li>Monitoring hooks; TLS without Cloudflare</li>
       </ul>

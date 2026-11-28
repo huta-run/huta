@@ -6,7 +6,8 @@ approve (see the known limit below for what the operator accepts with buttons).
 There are two ways for the owner to approve a plan, and both run the same checks:
 
 - **one tap in Telegram** (available when the operator has turned the buttons on): **✅ Deploy**
-  or **❌ Reject** on the release's message in the configured Telegram topic;
+  or **❌ Reject** on the release's message in the configured Telegram topic (**✅ Send** for a
+  [data snapshot](#data-snapshots));
 - **the host's command line** (always works, and is the fallback):
   `sudo huta approve <release>` or `sudo huta reject <release>`.
 
@@ -61,6 +62,9 @@ the relay's Unix user (for example an AI agent of the chat bot with a shell) can
 string and send a forged press with the owner's id. Use buttons only where that user runs
 nothing you don't trust as much as an approver. Planned: a receiver that only huta controls (its
 own bot token, readable by root only), so presses don't pass through the chat agent at all.
+For a [data snapshot](#data-snapshots) the same limit means: a forged ✅ Send press can send
+one artifact that is already prepared, validated and bound by its hash, and only to the box
+that asked for it. Nothing else.
 
 Operator setup (not something you do): `[telegram] history_chat` (and `history_thread`),
 `owner_id`, `relay_user` and `buttons = true` in the host's `huta.toml`. Install the relay plugin
@@ -142,6 +146,35 @@ line), the state, and the expiry.
 
 A rollback (`huta rollback <project> <target>`) is planned the same way, with
 `· rollback to <release>` in the first line, and needs the same approval (buttons included).
+
+## Data snapshots
+
+A box's `huta snapshot request` ([commands.md](commands.md)) becomes a plan of its own once
+the host has prepared the file: the repo's sanitize command ran on the last backup copy, then
+its `check`, and the result passed validation (plain files and directories only, safe names,
+size caps, no secret or canary value found). The owner approves **that exact file**, every
+time, on every target.
+
+The history message is titled `📦 DATA SNAPSHOT` and carries **✅ Send** / **❌ Reject** (or
+`sudo huta approve <id>` / `sudo huta reject <id>`). Its lines are huta's own facts: the box
+and its transport, the release and sha whose command made it, the backup copy's age (⚠️ past
+24 hours), size, file count, sha256, how long the host keeps it (`keep`), and
+`sanitized by the repo's command; huta did not inspect the content`. The box's reason comes
+last, escaped, as `box says: …`, so it can't pose as a huta line.
+
+- The plan expires 30 minutes after the file is ready; then the file is deleted (state
+  `expired`).
+- Approval re-checks, under the snapshot's own lock (never the target's lock, and it never
+  touches the live release): the registry still allows the target snapshots with the same
+  `keep`, the box is still allowed (in the project's `boxes`, still the configured pull
+  container or still enrolled), the secret files the scan used are unchanged, and the file's
+  sha256 and size still match. If anything changed, the plan is superseded and the file
+  deleted; the box asks again.
+- Send delivers the file to the box that asked (pull: its outbox) and deletes the host's own
+  copy; the outbox copy is deleted after `keep`. Reject deletes the file.
+- The message is edited as the snapshot moves: delivered, rejected, expired, and
+  `🗑 deleted from the host` at the end.
+- A forged press can send only this artifact to this box (see the known limit above).
 
 ## Notifications
 

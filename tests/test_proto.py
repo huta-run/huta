@@ -52,6 +52,58 @@ class Requests(unittest.TestCase):
         with self.assertRaisesRegex(RequestError, "bad image"):
             parse(raw({**SUBMIT, "image": "huta-build/other:0123456789ab"}))
 
+    def test_v1_requests_unchanged(self):
+        """What an old client sends still parses, and the new fields don't leak into old ops."""
+        base = {"v": 1, "id": "0123456789abcdef", "project": "hello", "target": "prod"}
+        for d in ({**base, "op": "status"}, {**base, "op": "jobs"},
+                  {**base, "op": "logs", "since": "1h", "grep": "x", "tail": 5},
+                  {"v": 1, "id": "0123456789abcdef", "op": "log", "release": "0123abcd"},
+                  {"v": 1, "id": "0123456789abcdef", "op": "secret", "project": "hello",
+                   "name": "API_TOKEN", "value": "v"}):
+            with self.subTest(op=d["op"]):
+                self.assertEqual(parse(raw(d)), d)
+        for op in ("status", "logs", "jobs"):
+            for extra in ({"snapshot": "db"}, {"snapshot_id": "0123abcd"}, {"reason": "x"}):
+                with self.subTest(op=op, extra=extra), self.assertRaisesRegex(RequestError,
+                                                                               "unexpected"):
+                    parse(raw({**base, "op": op, **extra}))
+
+    def test_snapshot_ops(self):
+        base = {"v": 1, "id": "0123456789abcdef", "project": "hello", "target": "prod"}
+        good = [{**base, "op": "snapshot", "snapshot": "db"},
+                {**base, "op": "snapshot", "snapshot": "db-anon2", "reason": "slow search ✓"},
+                {**base, "op": "snapshot", "snapshot": "d" * 31, "reason": "x" * 200},
+                {**base, "op": "snapshot-list"},
+                {**base, "op": "snapshot-status", "snapshot_id": "0123abcd"},
+                {**base, "op": "snapshot-rm", "snapshot_id": "deadbeef"}]
+        for d in good:
+            with self.subTest(d=d):
+                self.assertEqual(parse(raw(d)), d)
+        bad = [{**base, "op": "snapshot"},
+               {**base, "op": "snapshot", "snapshot": "DB"},
+               {**base, "op": "snapshot", "snapshot": "1db"},
+               {**base, "op": "snapshot", "snapshot": "d" * 32},
+               {**base, "op": "snapshot", "snapshot": "../db"},
+               {**base, "op": "snapshot", "snapshot": 7},
+               {**base, "op": "snapshot", "snapshot": "db", "reason": ""},
+               {**base, "op": "snapshot", "snapshot": "db", "reason": "x" * 201},
+               {**base, "op": "snapshot", "snapshot": "db", "reason": "two\nlines"},
+               {**base, "op": "snapshot", "snapshot": "db", "reason": "bell\x07"},
+               {**base, "op": "snapshot", "snapshot": "db", "reason": "del\x7f"},
+               {**base, "op": "snapshot", "snapshot": "db", "reason": ["x"]},
+               {**base, "op": "snapshot", "snapshot": "db", "snapshot_id": "0123abcd"},
+               {**base, "op": "snapshot-list", "snapshot_id": "0123abcd"},
+               {**base, "op": "snapshot-status"},
+               {**base, "op": "snapshot-status", "snapshot_id": "0123ABCD"},
+               {**base, "op": "snapshot-status", "snapshot_id": "0123abc"},
+               {**base, "op": "snapshot-status", "snapshot_id": "0123abcde"},
+               {**base, "op": "snapshot-rm", "snapshot_id": "../../x"},
+               {**base, "op": "snapshot-rm", "snapshot_id": "0123abcd", "reason": "x"},
+               {**base, "op": "snapshot-get", "snapshot_id": "0123abcd"}]
+        for d in bad:
+            with self.subTest(d=d), self.assertRaises(RequestError):
+                parse(raw(d))
+
     def test_duplicate_keys_refused(self):
         with self.assertRaisesRegex(RequestError, "duplicate"):
             parse(b'{"v": 1, "v": 1}')

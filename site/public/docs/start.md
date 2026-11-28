@@ -178,8 +178,10 @@ releases. If the project needs one of those, tell the human.
   registry. The host generates them.
 - No prod data from dev, and no logs beyond what the host gives you redacted: `huta status`,
   `huta log`, `huta jobs`, `huta logs`, `huta egress-log`, `huta traffic`, `huta crashes` and
-  `huta diag` exist; `huta snapshot` is *planned*.
-  Data export is the owner's step on the host (`sudo huta data export`).
+  `huta diag` exist. `huta snapshot request` gets a copy of a target's data only as the repo's
+  `[[snapshot]]` command sanitized it, and only after the owner approves that file (pull
+  transport; push is *planned*; see [rules.md](rules.md#data-snapshots)).
+  Raw data export is the owner's step on the host (`sudo huta data export`).
 
 ## What to tell the human
 

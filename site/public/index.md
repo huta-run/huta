@@ -189,10 +189,12 @@ does not exist yet.
 - [x] v2: schema migrations, exclusive (with a pinned restore point) or online; restore plans
 - [x] v2: gateways (a hostname for a service huta doesn't run); edge changes as approved plans
 - [x] v2: publishing to Cloudflare Pages and Workers as a step of a release
+- [x] `huta snapshot`: a sanitized copy of a target's data for debugging, made by the repo's
+  own command, approved by the owner file by file (✅ Send), delivered to a pull box
 
 ### Planned (not yet)
 
-- [ ] `huta snapshot`: a sanitized copy of data for debugging
+- [ ] `huta snapshot` over push, and of Postgres targets
 - [ ] Unattended releases
 - [ ] Monitoring hooks; plain (non-Cloudflare) TLS
 

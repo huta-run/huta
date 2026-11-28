@@ -14,6 +14,11 @@
   huta secret set <project> <NAME>              send a secret's value from stdin (or
   huta secret import <project> NAME… --from .env   from an env file); the host stages it and
                                                it goes live with the next approved release
+  huta snapshot request <project> <target> <name> [--reason TEXT] [--wait]
+  huta snapshot list   <project> <target>      a sanitized copy of the target's data, sent
+  huta snapshot status|rm <project> <target> <id>   after the owner approves it (pull only
+  huta snapshot get    <project> <target> <id> [--out FILE]   for now); get copies it out of
+                                               the outbox, checking its size and sha256
 
   huta login                                    push only: docker login to the host's registry
   huta self-update                              replace this client with the host's version
@@ -43,6 +48,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import tempfile
@@ -548,6 +554,236 @@ def cmd_secret(a) -> int:
     return rc
 
 
+SNAP_FINAL = {"delivered", "deleted", "failed", "rejected", "expired", "needs-human"}
+SNAP_POLL = 10                 # seconds between status polls (--wait)
+SNAP_WAIT = 45 * 60            # how long --wait polls at most
+SNAP_FILE = re.compile(r"[a-z0-9][a-z0-9-]{0,120}\.tar\.gz")
+SNAP_ID = re.compile(r"[0-9a-f]{8}")
+
+
+def _ago(ts) -> str:
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        return "-"
+    s = max(0, time.time() - ts)
+    if s < 3600:
+        return f"{int(s // 60)} min ago"
+    if s < 2 * 86400:
+        return f"{s / 3600:.1f} h ago"
+    return f"{s / 86400:.1f} d ago"
+
+
+def _when(ts) -> str:
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        return "-"
+    return time.strftime("%m-%d %H:%M", time.localtime(ts))
+
+
+def _bytes(n) -> str:
+    if type(n) is not int:
+        return "-"
+    for unit, shift in (("GiB", 30), ("MiB", 20), ("KiB", 10)):
+        if n >= 1 << shift:
+            return f"{n / (1 << shift):.1f} {unit}"
+    return f"{n} B"
+
+
+def _snap_text(v) -> str:
+    """A snapshot as the host's answer has it (huta's own facts only), for people."""
+    if not isinstance(v, dict):
+        return "(no snapshot in the answer)"
+    out = [f"{v.get('id')}  {v.get('name')}  {v.get('state')}"
+           + (f" ({v['refusal']})" if v.get("refusal") else ""),
+           f"  asked for {_ago(v.get('created'))}"]
+    if v.get("size") is not None:
+        out.append(f"  {_bytes(v.get('size'))} packed, sha256 {v.get('sha256')}")
+    if v.get("path"):
+        out.append(f"  in the outbox: {v['path']}")
+    if v.get("delete_after"):
+        out.append(f"  the host deletes it at {_when(v['delete_after'])}")
+    return "\n".join(out)
+
+
+def _snap_table(views) -> str:
+    if not isinstance(views, list) or not views:
+        return "no snapshots of this target for this box"
+    rows = [("ID", "NAME", "STATE", "ASKED", "SIZE", "DELETED AT", "REFUSAL")]
+    for v in views:
+        if not isinstance(v, dict):
+            continue
+        rows.append((str(v.get("id")), str(v.get("name")), str(v.get("state")),
+                     _ago(v.get("created")), _bytes(v.get("size")), _when(v.get("delete_after")),
+                     str(v.get("refusal") or "")))
+    w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)
+
+
+def _snap_status(a, sid: str) -> dict:
+    ans = _send(_req("snapshot-status", project=a.project, target=a.target, snapshot_id=sid),
+                True)
+    if not ans.get("ok"):
+        raise ClientError(f"refused: {ans.get('error')}")
+    if not isinstance(ans.get("snapshot"), dict):
+        raise ClientError("the host's answer has no snapshot")
+    return ans["snapshot"]
+
+
+def _snap_wait(a, sid: str, state: str | None) -> int:
+    """--wait: poll status until delivered or another final state."""
+    deadline = time.monotonic() + SNAP_WAIT
+    _progress(f"waiting for {sid}: the host prepares it, then the owner approves it "
+              "(Ctrl-C stops waiting, not the snapshot)")
+    while True:
+        v = _snap_status(a, sid)
+        if v.get("state") != state:
+            state = v.get("state")
+            _progress(f"{sid}: {state}" + (f" ({v['refusal']})" if v.get("refusal") else ""))
+        if state in SNAP_FINAL:
+            break
+        if time.monotonic() + SNAP_POLL > deadline:
+            print(f"still {state} after {SNAP_WAIT // 60} minutes; check with "
+                  f"huta snapshot status {a.project} {a.target} {sid}", file=sys.stderr)
+            return 1
+        time.sleep(SNAP_POLL)
+    print(_snap_text(v))
+    if state != "delivered":
+        return 1
+    if _config().get("transport", "pull") == "pull":
+        print(f"\ncopy it out: huta snapshot get {a.project} {a.target} {sid}")
+    return 0
+
+
+def _snap_get(a) -> int:
+    """Pull: copy a delivered snapshot out of this box's outbox mount, checking the size and
+    sha256 the host answers, into a new 0600 file (never over an existing one)."""
+    import hashlib
+    cfg = _config()
+    if cfg.get("transport", "pull") != "pull":
+        raise ClientError("`huta snapshot get` over push comes with push delivery of snapshots "
+                          "(milestone S4)")
+    if not SNAP_ID.fullmatch(a.id):
+        raise ClientError("a snapshot id is 8 hex characters")
+    v = _snap_status(a, a.id)
+    if v.get("state") != "delivered":
+        raise ClientError(f"snapshot {a.id} is {v.get('state')}, not delivered"
+                          + (f" ({v['refusal']})" if v.get("refusal") else ""))
+    name, path, size, digest = v.get("file"), v.get("path"), v.get("size"), v.get("sha256")
+    if not (isinstance(name, str) and SNAP_FILE.fullmatch(name)
+            and path == f"snapshots/{a.id}/{name}" and type(size) is int and size >= 0
+            and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+        raise ClientError("the host's answer doesn't name a file in the outbox")
+    dest = Path(a.out) if a.out else Path(name)
+    if not dest.name or dest.name in (".", ".."):
+        raise ClientError(f"{dest}: name a file")
+    if os.path.lexists(dest):
+        raise ClientError(f"{dest} exists; huta never writes over a file")
+    dirflags = os.O_RDONLY | os.O_DIRECTORY
+    fds: list[int] = []
+    try:
+        try:
+            # Every step without following a link: the box's files are this user's to change.
+            fds.append(os.open(cfg["pull"]["outbox"], dirflags))
+            for part in ("snapshots", a.id):
+                fds.append(os.open(part, dirflags | os.O_NOFOLLOW, dir_fd=fds[-1]))
+            src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fds[-1])
+        except OSError as e:
+            raise ClientError(f"{path} in the outbox: {e.strerror} (a plain file, no symlink "
+                              "on the way)") from None
+        fds.append(src)
+        if not _is_reg(src):
+            raise ClientError(f"{path} in the outbox is not a plain file")
+        dfd = os.open(str(dest.parent), dirflags)
+        fds.append(dfd)
+        tmp = f".{dest.name}.partial"
+        try:
+            out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                          dir_fd=dfd)
+        except FileExistsError:
+            raise ClientError(f"{dest.parent / tmp} exists (an earlier get?); remove it "
+                              "first") from None
+        try:
+            h, n = hashlib.sha256(), 0
+            with os.fdopen(out, "wb", closefd=False) as f:
+                for chunk in iter(lambda: os.read(src, 1 << 20), b""):
+                    n += len(chunk)
+                    if n > size:
+                        break
+                    h.update(chunk)
+                    f.write(chunk)
+                f.flush()
+                os.fsync(out)
+            if n != size:
+                raise ClientError(f"{path}: {'more' if n > size else n} bytes, the host says "
+                                  f"{size}; not copied")
+            if h.hexdigest() != digest:
+                raise ClientError(f"{path}: sha256 doesn't match the host's; not copied")
+            try:
+                os.link(tmp, dest.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            except FileExistsError:
+                raise ClientError(f"{dest} exists; huta never writes over a file") from None
+            os.fsync(dfd)
+        finally:
+            os.close(out)
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
+    finally:
+        for fd in reversed(fds):
+            os.close(fd)
+    print(f"{dest}: {_bytes(size)}, sha256 {digest} (checked)")
+    print(f"delete it when you are done; the host deletes its copy at "
+          f"{_when(v.get('delete_after'))}")
+    return 0
+
+
+def _is_reg(fd: int) -> bool:
+    return stat.S_ISREG(os.fstat(fd).st_mode)
+
+
+def cmd_snapshot(a) -> int:
+    """A sanitized copy of a target's data (docs: commands.md, `huta snapshot`)."""
+    if a.action != "list" and not a.arg:
+        raise ClientError(f"huta snapshot {a.action} <project> <target> "
+                          + ("<name>" if a.action == "request" else "<id>"))
+    if a.action == "list" and a.arg:
+        raise ClientError("huta snapshot list <project> <target>")
+    if a.action != "request" and (a.reason is not None or a.wait):
+        raise ClientError("--reason and --wait go with `huta snapshot request`")
+    if a.action != "get" and a.out:
+        raise ClientError("--out goes with `huta snapshot get`")
+    if a.action == "request":
+        fields = {"project": a.project, "target": a.target, "snapshot": a.arg}
+        if a.reason:
+            reason = a.reason.strip()
+            if len(reason) > 200 or re.search(r"[\x00-\x1f\x7f]", reason):
+                raise ClientError("--reason: one line of at most 200 printable characters")
+            if reason:
+                fields["reason"] = reason
+        ans = _send(_req("snapshot", **fields), True)
+        rc = _show(ans)
+        if rc or not a.wait:
+            return rc
+        if not (isinstance(ans.get("snapshot_id"), str) and SNAP_ID.fullmatch(ans["snapshot_id"])):
+            raise ClientError("the host's answer has no snapshot id")
+        if ans.get("state") in SNAP_FINAL:
+            return 0 if ans["state"] == "delivered" else 1
+        return _snap_wait(a, ans["snapshot_id"], ans.get("state"))
+    if a.action == "list":
+        ans = _send(_req("snapshot-list", project=a.project, target=a.target), True)
+        if not ans.get("ok"):
+            return _show(ans)
+        print(_snap_table(ans.get("snapshots")))
+        return 0
+    a.id = a.arg
+    if a.action == "status":
+        print(_snap_text(_snap_status(a, a.id)))
+        return 0
+    if a.action == "rm":
+        return _show(_send(_req("snapshot-rm", project=a.project, target=a.target,
+                                snapshot_id=a.id), True))
+    return _snap_get(a)
+
+
 def _overview() -> str:
     """What bare `huta` prints: where this box ships to, and the next thing to type."""
     where = "not set up yet: see https://huta.run/install.md"
@@ -572,6 +808,8 @@ this box: {where}
   huta egress-log|traffic|crashes <project> <target>   refusals, edge summary, crash reports
   huta diag <project> <target> <name>   a [[diag]] of the live release (no network, no secrets)
   huta secret set <project> <NAME>   send a secret's value (stdin); live after an approved release
+  huta snapshot request <project> <target> <name>   a sanitized data copy, after the owner's OK
+                                (then: huta snapshot status|get|rm <project> <target> <id>)
   huta login                    docker login to the server's registry (push boxes)
   huta self-update              get the server's client now (it also updates itself on use)
 
@@ -617,6 +855,16 @@ def main(argv=None) -> int:
     s.add_argument("action", choices=["set", "import"]); s.add_argument("project")
     s.add_argument("names", nargs="+"); s.add_argument("--from", dest="file")
     s.set_defaults(f=cmd_secret)
+    s = sub.add_parser("snapshot", help="a sanitized copy of a target's data, sent after the owner approves it")
+    s.add_argument("action", choices=["request", "list", "status", "get", "rm"])
+    s.add_argument("project"); s.add_argument("target")
+    s.add_argument("arg", nargs="?", metavar="name|id",
+                   help="request: the snapshot's name; status, get, rm: its id")
+    s.add_argument("--reason", help="request: one line for the owner (at most 200 characters)")
+    s.add_argument("--wait", action="store_true",
+                   help="request: poll until it is delivered or ends (up to 45 minutes)")
+    s.add_argument("--out", help="get: where to write it (default: ./<file>; never over a file)")
+    s.set_defaults(f=cmd_snapshot)
     s = sub.add_parser("login"); s.set_defaults(f=cmd_login)
     s = sub.add_parser("self-update"); s.set_defaults(f=cmd_self_update)
     a = ap.parse_args(argv)

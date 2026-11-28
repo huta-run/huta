@@ -1,6 +1,5 @@
-"""Data snapshots for dev boxes (docs/PLAN-snapshot.md). Milestone S0: the records and their
-recovery. Nothing creates a snapshot yet; `sweep` and the host commands exist so every later
-step has its cleanup in place before it is built.
+"""Data snapshots for dev boxes (docs/PLAN-snapshot.md). The records and their recovery
+(S0); the prepare is snapprep.py (S2), approval and delivery snapdeliver.py (S3).
 
 Where a snapshot's things live, all with fixed names derived from its id:
 
@@ -188,9 +187,54 @@ def remove_files(platform: Platform, project: str, target: str, sid: str) -> Non
     inp = input_dir(platform, project, target, sid)
     if inp is not None:
         _rm_strict(inp, inp.parent, platform.backup["dir"])
-    out = outbox_dir(platform, sid)
-    if out is not None:
-        _rm_strict(out, out.parent, Path(platform.pull["outbox"]))
+    rm_outbox(platform, sid)
+
+
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def rm_outbox(platform: Platform, sid: str) -> None:
+    """The pull outbox copy, <outbox>/snapshots/<id>/, removed through directory fds that never
+    follow a link: the outbox is the box's own mount, so a path walk could be redirected."""
+    if not ID_RE.fullmatch(sid):
+        raise SnapshotError(f"bad snapshot id {sid!r}")
+    if not platform.pull:
+        return
+    try:
+        rfd = os.open(platform.pull["outbox"], DIR_FLAGS)
+    except FileNotFoundError:
+        return
+    try:
+        try:
+            sfd = os.open("snapshots", DIR_FLAGS, dir_fd=rfd)
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            raise SnapshotError(f"the outbox's snapshots/ is not a directory ({e.strerror})") \
+                from None
+        try:
+            try:
+                ifd = os.open(sid, DIR_FLAGS, dir_fd=sfd)
+            except FileNotFoundError:
+                return
+            except OSError as e:
+                raise SnapshotError(f"outbox snapshots/{sid} is not a directory ({e.strerror})") \
+                    from None
+            try:
+                for name in os.listdir(ifd):
+                    st_ = os.stat(name, dir_fd=ifd, follow_symlinks=False)
+                    if stat.S_ISDIR(st_.st_mode):
+                        raise SnapshotError(f"outbox snapshots/{sid}/{name}: a directory huta "
+                                            "didn't make")
+                    os.unlink(name, dir_fd=ifd)
+            finally:
+                os.close(ifd)
+            os.rmdir(sid, dir_fd=sfd)
+            os.fsync(sfd)
+        finally:
+            os.close(sfd)
+    finally:
+        os.close(rfd)
 
 
 # ------------------------------------------------------------------ sweep
@@ -202,11 +246,31 @@ def _try_lock(st, project: str, target: str) -> int | None:
         return None
 
 
+def _step(name: str) -> None:
+    from . import snapprep      # one hook for the crash tests (snapprep.STEP_HOOK)
+    snapprep._step(name)
+
+
+def tell(platform: Platform, st, sid: str, close: bool = False) -> None:
+    """Edit a snapshot plan's history message (and take its buttons off). Best effort: never
+    raises; a row with no plan (made on the host) has no message."""
+    try:
+        if st.plan_row(sid) is None:
+            return
+        from . import notify as N
+        if close:
+            N.close_ask(platform, st, sid)
+        N.history(platform, st, sid, create=False, timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _delete(platform: Platform, st, row, log) -> None:
     """A terminal or overdue row loses its files, then becomes deleted; a removal that fails
     leaves it needs-human (retried by every sweep)."""
     try:
         remove_files(platform, row["project"], row["target"], row["id"])
+        _step("files removed")
     except (SnapshotError, OSError, subprocess.TimeoutExpired) as e:
         st.event("snapshot-cleanup-failed", f"{type(e).__name__}: {e}"[:300], row["id"],
                  row["project"], row["target"])
@@ -214,9 +278,11 @@ def _delete(platform: Platform, st, row, log) -> None:
         if row["state"] != S.SNAP_NEEDS_HUMAN:
             st.snapshot_transition(row["id"], row["state"], S.SNAP_NEEDS_HUMAN,
                                    f"cleanup failed: {e}"[:300])
+            tell(platform, st, row["id"])
         return
     st.snapshot_transition(row["id"], row["state"], S.SNAP_DELETED, "files removed")
     log(f"snapshot {row['id']}: deleted")
+    tell(platform, st, row["id"])
 
 
 def _plan_state(st, sid: str) -> str | None:
@@ -224,8 +290,9 @@ def _plan_state(st, sid: str) -> str | None:
     return p["state"] if p else None
 
 
-def sweep_row(platform: Platform, st, row, now: float, log) -> None:
-    """Finish what one row's state says. The caller holds its target's snapshot lock."""
+def sweep_row(platform: Platform, st, row, now: float, log, registry=None) -> None:
+    """Finish what one row's state says. The caller holds its target's snapshot lock.
+    registry: the host registry, or a callable that loads it (an approved row needs it)."""
     sid, state = row["id"], row["state"]
     if state == S.SNAP_PREPARING:
         if now - row["created"] < START_BUDGET or unit_alive(sid):
@@ -237,11 +304,30 @@ def sweep_row(platform: Platform, st, row, now: float, log) -> None:
             return
         plan = (S.PLANNED, S.SUPERSEDED) if _plan_state(st, sid) == S.PLANNED else None
         st.snapshot_transition(sid, state, S.SNAP_EXPIRED, "approval expired (30 min)", plan=plan)
+        tell(platform, st, sid, close=True)
     elif state == S.SNAP_DELIVERED:
         if row["delete_after"] is None or now < row["delete_after"]:
+            # Over pull the box's outbox holds the one copy: a host copy left by a crash goes.
+            if row["transport"] == "pull" and os.path.lexists(
+                    work_dir(platform, row["project"], row["target"], sid)):
+                from . import snapdeliver
+                snapdeliver.remove_host_copy(platform, row)
+                log(f"snapshot {sid}: host copy removed")
             return
     elif state == S.SNAP_APPROVED:
-        return                            # delivery (milestone S3) finishes or fails it
+        # The process that delivers it died (its lock is free): finish or refuse it now.
+        from . import snapdeliver
+        try:
+            reg = registry() if callable(registry) else registry
+        except SnapshotError:
+            reg = None
+        if reg is None:
+            # Authorization can't be checked again: fail closed rather than stay approved
+            # (store.busy would block every install while the registry is broken).
+            snapdeliver.refuse(platform, st, row, "the host registry doesn't load", log)
+            return
+        snapdeliver.recover(platform, reg, st, row, log)
+        return
     elif state not in (*TERMINAL, S.SNAP_NEEDS_HUMAN):
         return                            # deleted
     _delete(platform, st, st.snapshot(sid), log)
@@ -297,11 +383,56 @@ def _targets(platform: Platform, st) -> set[tuple[str, str]]:
     return out
 
 
+def _outbox_orphans(platform: Platform, st, log) -> None:
+    """Outbox copies whose row is gone or deleted (a crash between the outbox and the record).
+    No lock needed: only an approved row's delivery writes there, and such a row is owned."""
+    if not platform.pull:
+        return
+    try:
+        rfd = os.open(platform.pull["outbox"], DIR_FLAGS)
+    except OSError:
+        return
+    try:
+        try:
+            sfd = os.open("snapshots", DIR_FLAGS, dir_fd=rfd)
+        except OSError:
+            return
+        try:
+            names = os.listdir(sfd)
+        finally:
+            os.close(sfd)
+    finally:
+        os.close(rfd)
+    for sid in sorted(names):
+        if not ID_RE.fullmatch(sid):
+            continue
+        row = st.snapshot(sid)
+        if row is not None and row["state"] != S.SNAP_DELETED:
+            continue
+        try:
+            rm_outbox(platform, sid)
+            log(f"removed leftover outbox copy {sid}")
+        except (SnapshotError, OSError) as e:
+            st.event("snapshot-cleanup-failed", f"outbox leftover {sid}: {e}"[:300])
+
+
 def sweep(platform: Platform, st, project: str | None = None, target: str | None = None,
-          log=lambda _m: None, now: float | None = None) -> None:
+          log=lambda _m: None, now: float | None = None, registry=None) -> None:
     """The recovery, for one target or all. Skips a target whose snapshot lock is held (its
-    process is alive and will finish). Never raises for one snapshot: the next sweep retries."""
+    process is alive and will finish). Never raises for one snapshot: the next sweep retries.
+    registry: the host registry, loaded here only if an approved row needs it."""
     now = time.time() if now is None else now
+    loaded: list = [registry]
+
+    def get_registry():
+        if loaded[0] is None:
+            try:
+                from .cfg import load_registry
+                loaded[0] = load_registry(platform=platform)
+            except Exception as e:  # noqa: BLE001 — the row waits for the next sweep
+                log(f"snapshot sweep: the registry doesn't load ({type(e).__name__}: {e})")
+                raise SnapshotError("the registry doesn't load") from None
+        return loaded[0]
     for p, t in sorted(_targets(platform, st)):
         if (project and p != project) or (target and t != target):
             continue
@@ -315,12 +446,17 @@ def sweep(platform: Platform, st, project: str | None = None, target: str | None
                                                                  S.SNAP_NEEDS_HUMAN, *TERMINAL),
                                     limit=None):
                 try:
-                    sweep_row(platform, st, row, now, log)
+                    sweep_row(platform, st, row, now, log, get_registry)
                 except Exception as e:  # noqa: BLE001 — one row never stops the rest
                     log(f"snapshot {row['id']}: {type(e).__name__}: {e}")
             _orphans(platform, st, p, t, log)
         finally:
             os.close(fd)
+    if project is None and target is None:
+        try:
+            _outbox_orphans(platform, st, log)
+        except Exception as e:  # noqa: BLE001
+            log(f"snapshot sweep, outbox: {type(e).__name__}: {e}")
 
 
 # ------------------------------------------------------------------ host commands
@@ -339,13 +475,16 @@ def remove(platform: Platform, st, sid: str, who: str, log=lambda _m: None) -> s
         state = row["state"]
         if state == S.SNAP_DELETED:
             return "already deleted"
-        why = f"removed on the host by {who}"
+        why = f"removed by {who}" if who.startswith("box ") else f"removed on the host by {who}"
         if state == S.SNAP_PREPARING:
             st.snapshot_transition(sid, state, S.SNAP_FAILED, why, refusal="removed")
         elif state in (S.SNAP_READY, S.SNAP_APPROVED):
             ps = _plan_state(st, sid)
             plan = (ps, S.REJECTED) if ps in (S.PLANNED, S.APPROVED) else None
             st.snapshot_transition(sid, state, S.SNAP_REJECTED, why, plan=plan)
+            tell(platform, st, sid, close=True)
+        else:
+            st.event("snapshot-removed", why, sid, row["project"], row["target"])
         _delete(platform, st, st.snapshot(sid), log)
         return st.snapshot(sid)["state"]
     finally:

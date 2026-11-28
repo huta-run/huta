@@ -301,14 +301,17 @@ class Store:
                  pid: str | None = None) -> str:
         """pid: a snapshot's plan takes the snapshot's id (docs/PLAN-snapshot.md)."""
         pid = pid or self.new_id()
-        now = time.time()
+        self._insert_plan(pid, project, target, kind, plan, time.time())
+        self.event("planned", f"{kind} plan for {project}/{target}", pid, project, target)
+        return pid
+
+    def _insert_plan(self, pid: str, project: str, target: str, kind: str, plan: dict,
+                     now: float) -> None:
         blob = json.dumps(plan, sort_keys=True)
         self.db.execute("INSERT INTO plans (id, project, target, kind, plan, plan_hash, state,"
                         " created, updated) VALUES (?,?,?,?,?,?,?,?,?)",
                         (pid, project, target, kind, blob,
                          hashlib.sha256(blob.encode()).hexdigest(), PLANNED, now, now))
-        self.event("planned", f"{kind} plan for {project}/{target}", pid, project, target)
-        return pid
 
     def plan_row(self, pid: str):
         return self.db.execute("SELECT * FROM plans WHERE id=?", (pid,)).fetchone()
@@ -403,6 +406,33 @@ class Store:
             self.db.execute("INSERT INTO events (ts, release_id, project, target, kind, msg)"
                             " VALUES (?,?,?,?,?,?)", (now, sid, r["project"], r["target"],
                                                       f"snapshot-{to}", redact(msg or to)[:2000]))
+
+    def snapshot_ready(self, sid: str, fields: dict, plan: dict | None, msg: str = "") -> None:
+        """preparing → ready with the artifact's fields and, for a box's snapshot, its
+        `snapshot` plan (the snapshot's id), in one transaction with the events: a ready row
+        always has its approval handle, and the 30 minutes start now."""
+        bad = set(fields) - SNAP_FIELDS
+        if bad:
+            raise RuntimeError(f"snapshot {sid}: unknown fields {sorted(bad)}")
+        now = time.time()
+        sets = "".join(f", {k}=?" for k in fields)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            cur = self.db.execute(f"UPDATE snapshots SET state=?, updated=?{sets} WHERE id=? AND"
+                                  " state=?", (SNAP_READY, now, *fields.values(), sid,
+                                               SNAP_PREPARING))
+            if cur.rowcount != 1:
+                r = self.snapshot(sid)
+                raise RuntimeError(f"snapshot {sid} is {r['state'] if r else 'unknown'}, not "
+                                   f"{SNAP_PREPARING}")
+            r = self.snapshot(sid)
+            ev = "INSERT INTO events (ts, release_id, project, target, kind, msg) VALUES (?,?,?,?,?,?)"
+            self.db.execute(ev, (now, sid, r["project"], r["target"], f"snapshot-{SNAP_READY}",
+                                 redact(msg or SNAP_READY)[:2000]))
+            if plan is not None:
+                self._insert_plan(sid, r["project"], r["target"], "snapshot", plan, now)
+                self.db.execute(ev, (now, sid, r["project"], r["target"], "planned",
+                                     f"snapshot plan for {r['project']}/{r['target']}"))
 
     # ---------------------------------------------------------------- monitors
 

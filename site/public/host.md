@@ -404,6 +404,30 @@ Targets with several components need the firewall fragment's `huta_intra` set (i
 `systemd/nftables-huta-egress.nft.example`; load it again if yours predates it, then
 `sudo huta egress sync`).
 
+Data snapshots for dev boxes (optional; built for data volumes, delivered over pull; push
+delivery and Postgres targets are planned): a box asks for a copy of a target's data made by
+the repo's own sanitize command, and the owner approves each file (✅ Send). They need
+`[backup]` (the copy is made from the last backup), and for a pull box the dev user's group as
+the host sees it:
+
+```toml
+[transport.pull]
+# … inbox, outbox, container, owner_uid as before
+owner_gid = 1001000            # the dev user's group; delivered files are root:<gid> 0640
+```
+
+Then, per target, in the project's registry file (each key optional, the defaults shown):
+
+```toml
+snapshot = { max = "200m", keep = "24h", per_day = 4, scratch = "2g" }
+# max_age = "7d"               refuse a backup copy older than this
+# canaries = ["CANARY_EMAIL"]  secret files no target uses whose values must never appear
+```
+
+`huta-snapshot.timer` (hourly, installed and enabled by `install.sh`) expires plans, deletes
+delivered copies after `keep` and cleans up after a crash. Leave `/var/lib/huta/snapshots/` and
+the outbox's `snapshots/` out of the server's own backups.
+
 Monitoring hooks (optional; built so far: the remote resources, the variables they give
 containers (`[monitor]` in the contract), and a probe of each monitored site every minute
 (`huta-monitor.timer`, installed and enabled by `install.sh`), and a watch window after each

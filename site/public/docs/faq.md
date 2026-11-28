@@ -301,6 +301,54 @@ A successful press gets no reply: the release's message in the topic is edited t
 release moving (deploying, then live or not activated), and its buttons are removed. There is
 no pop-up notice.
 
+## Data snapshots
+
+**What does "sanitized" mean?** Only that the repo's own `[[snapshot]]` command ran on a
+backup copy without network or secrets, its `check` passed, and the host's checks passed
+(plain files and directories, safe names, size caps, no known secret or canary value). huta
+does not know what personal data is and never looks at the content. Whether personal data is
+gone is up to that command.
+
+**What does the secret scan miss?** Values shorter than 8 characters, and values that are
+hex-encoded, UTF-16, SQL- or bytea-escaped, split, transformed, or inside compressed,
+encrypted or re-encoded content (a zip or a gzip inside the snapshot, for example), and old
+values whose retired files were already deleted. Don't rely on it: write the command so no
+secret reaches the output.
+
+**I deleted rows in SQLite, is the data gone?** Not from the file: deleted rows stay in its
+free pages. Sanitize a copy in `/tmp`, then write the result with
+`VACUUM INTO '/snapshot/db.sqlite'` (a new, compact file).
+
+**`huta snapshot request` over push is refused.** Delivery over push is *planned*; ask from a
+box on the pull transport, or ask the human. `list`, `status` and `rm` work over push.
+
+**The request is refused at once.** Nothing was made and the daily limit is unchanged. The
+answer says why: the target allows no snapshots (the operator adds `snapshot = { … }` to the
+target in the host registry), nothing is live, the live release doesn't declare that name,
+there is no backup copy yet or it is older than the host's `max_age` (ask the human for a
+backup), the reason is longer than 200 characters, has a line break or a control character,
+or (pull) the host has no `[transport.pull] owner_gid`. A second request while one is open for
+the target answers with the open one's id (the same box and name) or is refused; at most
+`per_day` requests a day are accepted per target, failed ones included.
+
+**My snapshot ended `failed`.** `huta snapshot status` gives a code: `sanitize-failed` or
+`check-failed` (the command or `check` exited non-zero), `timeout`, `shape` (a link, a device,
+a hard link, a bad name, too deep or too many entries), `too-big` (over the host's `max`),
+`secret-found` (a secret or canary value is in the output: fix the command, don't retry as
+is), `secrets-unreadable`, `no-room`, `no-outbox-room` or `delivery-failed` (the operator's
+turn), `start-failed`, `interrupted` or `error`. The
+output and the details stay on the host on purpose; the operator sees them with
+`sudo huta snapshot show <id>`. A snapshot is never retried by itself: fix the cause, release,
+then request again.
+
+**It says `expired` or `rejected`.** Expired: the owner didn't approve within 30 minutes.
+Rejected: the owner said no, or a re-check at approval failed (the registry, the box, a secret
+file or the file itself changed since it was prepared). Request again if you still need it.
+
+**Who can read the delivered file?** Everyone who runs as the dev user on the box, also agents
+working on other projects. The host deletes its outbox copy after `keep`; copies you made are
+yours to delete.
+
 ## Other questions
 
 **The release ended `nothing-activated`. Is the site down?** Traffic was never switched to the

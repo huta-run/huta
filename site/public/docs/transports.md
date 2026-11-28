@@ -37,7 +37,16 @@ One JSON object, at most 16 KiB:
 {"v": 1, "id": "<16 hex>", "op": "client"}                                     (huta self-update)
 {"v": 1, "id": "<16 hex>", "op": "secret", "project": "myapp", "name": "API_TOKEN",
  "value": "<one line, 1..8192 characters>"}              (huta secret set; staged until an approved release)
+{"v": 1, "id": "<16 hex>", "op": "snapshot", "project": "myapp", "target": "<target>",
+ "snapshot": "<name>"[, "reason": "<one line, ≤200 printable>"]}   (pull only for now)
+{"v": 1, "id": "<16 hex>", "op": "snapshot-list", "project": "myapp", "target": "<target>"}
+{"v": 1, "id": "<16 hex>", "op": "snapshot-status", "project": "myapp", "target": "<target>",
+ "snapshot_id": "<8 hex>"}
+{"v": 1, "id": "<16 hex>", "op": "snapshot-rm", ...same as snapshot-status}
 ```
+
+*Planned* (with push delivery of snapshots): `snapshot-get`, which answers a JSON header line
+and then the file's bytes on the ssh connection.
 
 - duplicate keys are refused; `v` must be the integer `1`; fields are exact per op (no extra,
   none missing); names and hex values must match in full;
@@ -89,9 +98,25 @@ inbox = "/srv/huta-dev/inbox"     # the same directory, seen from the host
 outbox = "/srv/huta-dev/outbox"
 container = "devbox"              # the dev container's name
 owner_uid = 1001000               # the dev user's uid as seen on the host
-owner_gid = 1001000               # optional: its group, for snapshots delivered here (planned)
+owner_gid = 1001000               # its group as seen on the host; required for snapshots
 # work = "/srv/huta-dev/work"     # root-only claim directory; default: next to the inbox
 ```
+
+### Snapshots in the outbox
+
+A data snapshot the owner approved (`huta snapshot` in [commands.md](commands.md)) is
+delivered into the outbox:
+
+```
+<outbox>/snapshots/                                   root:<owner_gid> 0750
+<outbox>/snapshots/<id>/                              root:<owner_gid> 0750
+<outbox>/snapshots/<id>/<project>-<target>-<name>.tar.gz   root:<owner_gid> 0640
+```
+
+The host writes it under a temp name, renames it and checks its hash on the published file.
+It deletes the host's own copy at once, and this one after the registry's `keep` (the hourly
+`huta-snapshot.timer`), or sooner on `huta snapshot rm`. `huta snapshot get` copies it out of
+the outbox mount. Everyone who runs as the dev user can read it.
 
 ## push
 

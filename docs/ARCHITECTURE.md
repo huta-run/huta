@@ -121,7 +121,8 @@ monitor = { uptime = true, errors = true, analytics = true }   # jobs = true: pl
 matomo = 7                     # optional: adopt this Matomo site instead of creating one
 watch = { window = "15m", new_issues = 1, events = 10, factor = 3.0 }   # after each release
 # [targets.prod.components.api] monitor_env = true   also gives that component the variables
-# Data snapshots for dev boxes (docs/PLAN-snapshot.md; built: the key and the records):
+# Data snapshots for dev boxes (docs/PLAN-snapshot.md; built: data volumes, pull delivery;
+# push delivery and Postgres planned):
 snapshot = { max = "200m", keep = "24h", per_day = 4, scratch = "2g", canaries = ["CANARY_EMAIL"] }
 
 # v2: a gateway, a hostname for a service huta doesn't run (DESIGN-v2 §1). No slots, uid or repo.
@@ -157,7 +158,7 @@ inbox = "/srv/huta-dev/inbox"
 outbox = "/srv/huta-dev/outbox"
 container = "devbox"
 owner_uid = 1001000
-owner_gid = 1001000            # optional: the group a pull-delivered snapshot is readable by (planned)
+owner_gid = 1001000            # the dev user's group; required for snapshots over pull
 [transport.push]               # optional
 registry_local = "127.0.0.1:5000"
 registry_public = "registry.example.org:4882"
@@ -457,10 +458,10 @@ for unattended releases (`ready`, `blocks`, `--ack`). Job checks (milestone 3) a
 
 ## Snapshots (`snapshot.py`)
 
-Data snapshots for dev boxes (docs/PLAN-snapshot.md). Built so far (milestones S0-S2): the
-records and their recovery, the contract, and preparing a snapshot of a data volume on the
-host (`huta snapshot prepare`, `export`). Asking from a box, approval, delivery and Postgres
-are *planned*.
+Data snapshots for dev boxes (docs/PLAN-snapshot.md). Built (milestones S0-S3): the records
+and their recovery, the contract, preparing a snapshot of a data volume, the owner's approval
+and delivery to a box on the **pull** transport. *Planned:* delivery over push (the answer
+stream, op `snapshot-get`; S4) and Postgres targets (a scratch server; S5).
 
 - `snapshots` table (database version 5): one row per request, states `preparing → ready →
   approved → delivered → deleted`, or `failed` / `rejected` / `expired` / `needs-human`. At most
@@ -519,7 +520,63 @@ are *planned*.
   and pinning one (`huta diag`'s hard links now, a snapshot's later) share a short lock,
   `<backup dir>/<p>/<t>/.publish.lock`, so a pin never sees a tree half-renamed or
   half-removed. `_publish` stamps the generation's directory with the time it was published
-  (`data.copy_time`), which is the copy's age a snapshot will show.
+  (`data.copy_time`), which is the copy's age a snapshot shows.
+- **Request** (op `snapshot`, pull only until S4; over push it is refused): refused before any
+  row, so not counted in `per_day`, when the target allows no snapshots, nothing is live, the
+  name isn't declared by the live release or shown in its plan, there is no backup copy or it
+  is older than `max_age`, the `reason` is bad (over 200 characters, more than one line, a
+  control or bidi character), or `[transport.pull] owner_gid` is unset. A wrong box answers
+  like a missing project. A repeat for the same box, target and name while one is open answers
+  that id (two racing requests too: the loser of the insert re-reads). Otherwise, in one
+  transaction with the open-per-target and `per_day` checks, a row `preparing` with box,
+  transport, the live release, its images, the definition hash and the redacted reason, then
+  `systemd-run --unit=huta-snapshot-<id> --collect` runs `huta snapshot prepare --id <id>`
+  (`RuntimeMaxSec` = the snapshot's timeout + 5 min for `check` + 20 min; `ExecStopPost`
+  removes the fixed containers). A failed start fails the row (`start-failed`) at once. The
+  answer is the id; the box polls.
+- **Ready makes the plan.** For a row a box asked for, `ready` and its plan (kind `snapshot`,
+  the snapshot's id) are one transaction (`Store.snapshot_ready`); host-made rows (`huta
+  snapshot prepare <p> <t> <name>`) get no plan. The plan holds `lines` (huta's own facts: box
+  and transport, release and sha, the copy's age, ⚠️ past 24 h, size, file count, sha256,
+  `keep`, "sanitized by the repo's command; huta did not inspect the content", and last the
+  html-escaped reason as "box says: …") and `bind`: box, transport, target, `def_hash`,
+  release, the source generation's time, `sha256`, `size`, `files`, `keep`, the needle
+  fingerprint. Then the history message "📦 DATA SNAPSHOT" with ✅ Send / ❌ Reject (best
+  effort; the monitoring tick's retry gives a lost one another try). Expiry: 30 minutes from
+  `ready`.
+- Plan states for a snapshot: `planned → approved → applied` (delivered) or `failed`;
+  `planned → rejected` or `superseded` (expired, or a re-check failed). Never left `approved`,
+  so `store.busy` and `install.sh` aren't blocked by one.
+- **Approve** (`huta approve <id>`, the ✅ Send press) and **reject** (`huta reject <id>`, ❌)
+  branch on the plan's kind before any target lock and never run `reconcile`
+  (`recipe._reconcile` skips snapshot plans); they hold only `_snapshot-<t>`. Expired: row
+  `expired`, plan `superseded`, files removed. Approve re-checks: the registry still allows
+  the target snapshots with the same `keep`; the box is still in `boxes` (pull: still the
+  configured container; push: still enrolled); the needle sources' fingerprint; the artifact,
+  re-hashed from an `O_NOFOLLOW` fd of the root-owned 0600 file (`open_verified`). A failed
+  re-check: row `rejected`, plan `superseded`, files removed, the message says why. Then row
+  and plan `approved` in one transaction, then delivery. Reject: row and plan `rejected`,
+  files removed.
+- **Pull delivery.** A room check first (free space on the outbox's filesystem ≥ size +
+  64 MiB; else `no-outbox-room`). `<outbox>/snapshots/` and `<outbox>/snapshots/<id>/` are `root:<owner_gid>` 0750,
+  the file `<p>-<t>-<name>.tar.gz` 0640, written through directory fds (`O_NOFOLLOW`, an
+  `O_EXCL` temp `.<file>.tmp`), fsync, rename, directory fsync, then the published file is
+  opened again and hashed. Then row `delivered` (with `delete_after` = now + `keep`) and plan
+  `applied` in one transaction, then the host's work directory goes: one copy during `keep`.
+  Exposure starts at the rename, even if huta dies before recording it. A delivery that fails:
+  row and plan `failed` (`delivery-failed`), files removed.
+- **Box answers.** `snapshot-list` (the box's own rows of the target), `snapshot-status` and
+  `snapshot-rm` (`snapshot_id`, 8 hex) work on both transports and show only huta's facts: id,
+  name, state, created, refusal code, size, sha256, the file's name and path under the outbox
+  once delivered, `delete_after`. Never the command's output, file names inside the artifact
+  or which secret was found. Another box's id answers like a missing one. `snapshot-rm`
+  deletes the host's copies now (an open snapshot is rejected first). Every box op sweeps the
+  target first (try-lock: skipped while busy).
+- **Deletion.** At `delete_after`, on `snapshot-rm`, reject, expiry or failure: files first,
+  then `deleted`; the history message is edited (best effort; "🗑 deleted from the host").
+  "Deleted" means huta's paths are removed, not erased: an open descriptor, the box's own copy
+  or a filesystem snapshot outlives it. Leave `<state_dir>/snapshots/` and
+  `<outbox>/snapshots/` out of the host's own backups.
 
 ## Crash safety
 
@@ -540,6 +597,18 @@ are *planned*.
   refuses while a phase file, a running or approved release, or a held target lock exists.
 - The log collector writes the lines, then its cursor (atomic rename): a crash between the two
   stores at most one run's lines twice; it never loses or exposes any.
+- Snapshots recover through `huta snapshot sweep` (hourly, before every box op, best effort
+  after `reconcile`), never through `reconcile` and never with the target lock. It acts only
+  when the target's `_snapshot-<t>` lock is free: a dead prepare (its unit gone, older than
+  the start budget) fails and its containers, mount, loop device, input links and scratch are
+  removed; a `ready` row past 30 minutes expires with its plan; an `approved` row is finished
+  with the same re-checks as an approval (a target or project gone from the registry
+  refuses), a published file whose hash matches is marked delivered, anything else is removed
+  and delivered again, a refusal ends `rejected`; terminal and overdue rows lose their files.
+  A cleanup that can't finish keeps the record as `needs-human` and is retried every sweep.
+  `tests/test_crash.py` kills prepare, delivery and deletion after every step
+  (`SnapshotPrepare`, `SnapshotDeliverPull`, `SnapshotDelete`, …) and the sweep after each of
+  its own.
 
 ## Commands (host, as root)
 
@@ -550,8 +619,9 @@ huta edge <project> <target> [--apply|--now]   certificate, vhost, Cloudflare ru
 huta import-dev <project> <ref>          import huta-build/<project>:<sha12> from the dev box
 huta submit <project> <target> <sha> <image> [--image name=image …]
 huta show <release> | reject <release>
-huta approve <id> [--via cli|telegram] [--confirm-data-loss]   a release, or an edge or
-                                         restore plan; restore needs --confirm-data-loss on the CLI
+huta approve <id> [--via cli|telegram] [--confirm-data-loss]   a release, or an edge, restore or
+                                         snapshot plan; restore needs --confirm-data-loss on the CLI
+huta reject <id>                         also a snapshot plan (its files are removed)
 huta rollback <project> <target>         refused if that code can't run on the current schema
 huta restore <project> <target> --to <release>   plan: data back to a restore point (loses writes)
 huta reconcile <project> <target>
@@ -575,6 +645,7 @@ huta monitor status|ensure <project> <target>   what is wired up (and the last p
 huta monitor tick                        probe public health, watch windows, ping checks (huta-monitor.timer)
 huta watch <release>                     the release's watch window and why
 huta snapshot list|show|rm|sweep [id | project [target]]   data snapshots: records and their sweep
+huta snapshot prepare <project> <target> <name> | export <id> --out FILE|-   host-made snapshot, operator's copy
 huta data status|ensure|import|export <project> <target> [dir | path…]
 huta backup <project> <target>           consistent copy + ship (the timer runs it)
 huta job list|run <project> <target> [name]
@@ -644,13 +715,18 @@ Both are available and carry the same request (`src/huta/proto.py`) into the sam
 → approve path.
 
 **Request rules (both):** one JSON object, at most 16 KB, duplicate keys refused, `v` must be
-the integer `1`, fields exact per op (`submit`, `status`, `log`, `jobs`, `secret`; `credentials` push only;
-`digest` required on a push submit and refused on pull), names matched in full. A request id
+the integer `1`, fields exact per op (`submit`, `status`, `log`, `jobs`, `secret`, `snapshot`,
+`snapshot-list`, `snapshot-status`, `snapshot-rm`; `credentials` push only;
+`digest` required on a push submit and refused on pull), names matched in full. Snapshot ops:
+`snapshot` {project, target, snapshot, optional reason (≤ 200 printable characters, one line,
+no control or bidi characters; redacted before it is stored)}, `snapshot-list` {project,
+target}, `snapshot-status` and `snapshot-rm` {project, target, snapshot_id (8 hex)};
+`snapshot-get` (push, a header line then the bytes) is *planned* (S4). A request id
 (16 hex) can be used **once**, across both transports; a retry needs a new id (the client makes
 one per call). Every answer is `{"v": 1, "id": <id or null if unparsable>, "ts": <unix>, "ok":
 ..., ...}`; the client refuses an answer whose id is not its request's. Who sent a request is
-never read from it. `submit`, `status`, `jobs` and `log` (through the release's project) need
-the box in the project's `boxes`; otherwise the answer is the same as for a missing project or
+never read from it. `submit`, `status`, `jobs`, the snapshot ops and `log` (through the
+release's project) need the box in the project's `boxes`; otherwise the answer is the same as for a missing project or
 release, so a box can't learn what else the host runs.
 
 **pull:** for a dev box on the same host (an Incus container in v0).
@@ -667,7 +743,9 @@ release, so a box can't learn what else the host runs.
 - the image comes from `incus exec <container> -- docker save` (15-minute deadline), checked:
   one image, plain relative entries, at most 20000 entries and 2 GiB logical size, no sparse
   files or duplicate paths; then every name is stripped and it is loaded by id;
-- answers are written to the outbox (kept 7 days, at most 500).
+- answers are written to the outbox (kept 7 days, at most 500); an approved snapshot is
+  delivered to `<outbox>/snapshots/<id>/<project>-<target>-<name>.tar.gz` (directories
+  `root:<owner_gid>` 0750, file 0640) and deleted after the registry's `keep`.
 
 **push:** for any dev box with ssh to the host.
 
@@ -726,6 +804,10 @@ huta crashes <project> <target|legacy> [--since 1d]
 huta diag   <project> <target> <name>
 huta secret set <project> <NAME>          # value from stdin; staged until an approved release
 huta secret import <project> NAME… --from <env file>
+huta snapshot request <project> <target> <name> [--reason …] [--wait]   # pull only until S4
+huta snapshot list <project> <target>     # this box's snapshots of the target
+huta snapshot status|rm <project> <target> <id>
+huta snapshot get <project> <target> <id> [--out file]   # pull: from the outbox mount
 huta login                                # push only
 huta self-update                          # replace this client with the host's version now
 ```
@@ -733,6 +815,14 @@ huta self-update                          # replace this client with the host's 
 with `~/.config/huta/client.toml` (`transport = "pull"` plus `[pull] inbox, outbox`, or
 `transport = "push"` plus `[push] registry, ssh, port, key, known_hosts`; optional top-level
 `auto_update = false`).
+
+**Snapshots from a box** (the host side is under Snapshots above). `huta snapshot request`
+sends op `snapshot` and prints the id; with `--wait` it polls `snapshot-status` until the
+snapshot is delivered or final, up to 45 minutes. `get` (pull) reads
+`<outbox>/snapshots/<id>/<file>` from the client's outbox mount, the path `snapshot-status`
+names, checks size and sha256 against that answer and writes the file 0600 through a temp file
+and a rename, never over an existing file. Over push, `request` is refused until S4 (the
+stream); `list`, `status` and `rm` work.
 
 **Secrets from a box.** Op `secret` {project, name, value} (both transports; the value is one
 line of 1..8192 characters with no control characters, so line-by-line job-log redaction
@@ -865,11 +955,17 @@ release, in one place:
 
 The CLI `huta approve` remains the fallback.
 
+A snapshot plan's history message ("📦 DATA SNAPSHOT") carries ✅ Send / ❌ Reject the same
+way (same strings, checks and 30-minute expiry); Send runs `huta approve <id> --via telegram`.
+The known limit above applies: a forged press can send one artifact that is ready, validated
+and bound by its hash, and only to the box that asked for it; nothing else (decided in
+docs/PLAN-snapshot.md, question 10).
+
 ## Not yet
 
-Unattended releases, plain (non-Cloudflare) TLS, read-only debug access for agents beyond what
-exists (`snapshot`), monitoring hooks beyond their remote resources (docs/PLAN-monitoring.md),
-plain-HTTP egress.
+Unattended releases, plain (non-Cloudflare) TLS, snapshot delivery over push and snapshots of
+Postgres targets (docs/PLAN-snapshot.md, S4 and S5), monitoring hooks beyond their remote
+resources (docs/PLAN-monitoring.md), plain-HTTP egress.
 
 v2 is built (`DESIGN-v2.md`, `BUILD-v2.md`): several containers per target, Postgres per
 target, migrations with schema versions (exclusive and online), gateways, and publishing to

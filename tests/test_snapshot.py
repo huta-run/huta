@@ -233,10 +233,17 @@ class Sweep(unittest.TestCase):
         self.sweep()
         self.assertEqual(self.h.state(kept), S.SNAP_DELIVERED)
 
-    def test_approved_is_left_for_delivery(self):
+    def test_approved_fails_closed_while_the_registry_doesnt_load(self):
+        # Never left approved (store.busy would block installs): it can't be re-checked, so
+        # it isn't sent.
         sid = self.h.row(S.SNAP_APPROVED, age=10 * 3600)
-        self.sweep()
-        self.assertEqual(self.h.state(sid), S.SNAP_APPROVED)
+        self.h.files(sid)
+        from huta import cfg
+        with mock.patch.object(cfg, "load_registry", side_effect=cfg.ConfigError("broken")):
+            self.sweep()
+        self.assertEqual(self.h.state(sid), S.SNAP_DELETED)
+        self.assertEqual(self.st.snapshot(sid)["refusal"], "superseded")
+        self.assertIn("snapshot-rejected", [e["kind"] for e in self.st.events(sid)])
 
     def test_cleanup_that_cant_finish_needs_a_human_and_is_retried(self):
         sid = self.h.row(S.SNAP_FAILED)
@@ -313,8 +320,9 @@ class Sweep(unittest.TestCase):
     def test_many_rows_are_all_owned(self):
         ids = []
         for i in range(205):
+            # push: a delivered pull row's host copy goes at once (the outbox holds the copy).
             sid = self.st.new_snapshot(project="hello", target="prod", name="db", box="dev",
-                                       transport="pull", release_id="r", definition={},
+                                       transport="push", release_id="r", definition={},
                                        reason="", per_day=1000)
             self.st.snapshot_transition(sid, S.SNAP_PREPARING, S.SNAP_READY)
             self.st.db.execute("UPDATE snapshots SET state=?, delete_after=?, created=? WHERE"

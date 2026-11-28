@@ -3,8 +3,10 @@
 Order among the post-v2 plans: 2 of 4 (monitoring → snapshot → unattended → plain TLS);
 independent of monitoring.
 
-Status: **planned**. Nothing here is built. Every key, op and command below is *planned* until
-its milestone flips it. Reviewed by codex, grok and agy (2026-11-26); their findings are folded
+Status: S0–S3 **built** (S2 gate passed), S4–S5 **planned**: a box on the pull transport can
+ask, the owner approves, the file is delivered and deleted; push delivery (`snapshot-get`) and
+Postgres targets are not built. Keys, ops and commands of S4 and S5 below stay *planned* until
+their milestone flips them. Reviewed by codex, grok and agy (2026-11-26); their findings are folded
 in below.
 
 ## Goal
@@ -25,7 +27,7 @@ host deletes its copies on a schedule.
 - No encryption of the delivered file (it would not separate agents that share the box's user).
 - The operator's `huta data export` stays as it is.
 
-## Contract (all *planned*)
+## Contract (built through S3; `snapshot-get`, push `get` and Postgres *planned*)
 
 **`deploy/app.toml`** (at most 5; absent: nothing changes):
 
@@ -195,7 +197,7 @@ publication (`data._publish`, `pg.copy`, `recover_publish`) and pinning share a 
    erasure: an open descriptor, the box's copy or a filesystem snapshot outlives it. The
    snapshot directories are left out of the host's own backups.
 
-### Push stream (S5)
+### Push stream (S4)
 
 `systemd/huta-ssh`, `cmd_push_request` and `client._ssh` all assume one buffered JSON answer
 (≤ 2 MiB, text mode). Streaming is a separate binary path, only for a successful
@@ -208,7 +210,7 @@ end, and reserves `stream_bytes` for this op. One stream per box at a time (a fl
 writes `.<file>.partial` 0600, hashes as it goes and renames only when length and hash match.
 `huta revoke` removes the box's user, which ends its fetches.
 
-### Postgres (S6)
+### Postgres (S5)
 
 - Never `pg.ensure`, `pg.compose_doc` or `pg._restore_file` (they touch the live server's
   networks and database). A container from the image recorded with the dump (same major
@@ -296,7 +298,7 @@ same commit.
 | S0 | Records: `snapshots` table, one id with plans, states, `sweep`, host `list/show/rm/sweep`; the publish lock and the copy time in backups | built |
 | S1 | Contract: `[[snapshot]]`, registry `snapshot`, `owner_gid`, the `📦` plan line | built |
 | S2 | Prepare for data volumes, validation, host-only `prepare`/`export` | gate passed on a test host |
-| S3 | Approval and pull delivery: plan kind, history message, buttons, expiry, outbox, retention, box ops and client commands | planned |
+| S3 | Approval and pull delivery: plan kind, history message, buttons, expiry, outbox, retention, box ops and client commands | built |
 | S4 | Push delivery: the answer stream | planned |
 | S5 | Postgres targets: scratch server | planned |
 
@@ -327,6 +329,57 @@ same commit.
   like a missing project, `per_day`, one open under concurrent requests, a repeat returns the
   open id), crash scenarios `SnapshotDeliverPull` and `SnapshotDelete`, outbox modes. Gate:
   one tap delivers a file to a box, one reject deletes; the file is gone after `keep`.
+  **S3 build notes** (decided before building, 2026-11-28):
+  - *Pull only.* A `snapshot` request over push is refused ("push delivery comes with S4");
+    `snapshot-list`, `snapshot-status` and `snapshot-rm` work on both transports. There is no
+    `snapshot-get` op yet: on pull the client copies the file from its outbox mount. A pull
+    request is refused while `[transport.pull] owner_gid` is unset.
+  - *Request.* Refused before any row (not counted in `per_day`): no snapshot allowed, nothing
+    live, the name not declared or not shown in the live plan, no backup copy, older than
+    `max_age`, a bad `reason`. A repeat for the same box, target and name while one is open
+    answers that id (also when two race: the loser of the insert re-reads). The `reason` is
+    redacted before it is stored. Then `systemd-run --unit=huta-snapshot-<id> --collect` runs
+    `huta snapshot prepare --id <id>` with `RuntimeMaxSec` = timeout + check 5 min + 20 min
+    and `ExecStopPost` removing the fixed containers; a failed start fails the row
+    (`start-failed`) at once.
+  - *Ready makes the plan.* For a row whose transport is `pull` or `push`, `ready` and its
+    `snapshot` plan are one transaction (`Store.snapshot_ready`); host-made rows
+    (`huta snapshot prepare <p> <t> <name>`) get no plan. Then the history message and the
+    buttons (best effort; the monitoring tick's retry covers a lost one). The plan dict holds
+    `lines` (huta's facts, the reason last as "box says: …") and `bind`: box, transport,
+    target, `def_hash`, release, the source generation's time, `sha256`, `size`, `files`,
+    `keep`, the needle fingerprint.
+  - *Plan states.* `planned → approved → applied` (delivered) or `failed`; `planned →
+    rejected` or `superseded` (expired, or a re-check failed). Never left `approved`.
+  - *Approve* (`huta approve <id>`, the ✅ Send press): under `_snapshot-<t>` only; expired →
+    row `expired`, plan `superseded`, files removed. Re-checks: the registry still allows the
+    target snapshots with the same `keep`, the box is still in `boxes` (pull: still the
+    configured container; push: still enrolled), the needle fingerprint, the artifact
+    (`open_verified`). A failed re-check: row `rejected`, plan `superseded`, files removed,
+    message told. Then row and plan `approved` in one transaction, then delivery.
+  - *Pull delivery.* `<outbox>/snapshots/` and `<outbox>/snapshots/<id>/` are
+    `root:<owner_gid>` 0750, the file `<p>-<t>-<name>.tar.gz` 0640, written through directory
+    fds (`O_NOFOLLOW`, `O_EXCL` temp `.<file>.tmp`), fsync, rename, fsync the directory, then
+    the published file re-opened and hashed. A room check first (free space ≥ size + 64 MiB).
+    Then row `delivered` (`delivered`, `delete_after` = now + `keep`) and plan `applied` in
+    one transaction, then the host's work directory goes. A delivery that fails: row and plan
+    `failed`, files removed.
+  - *Recovery.* `sweep` finishes an `approved` row whose lock is free: the same re-checks
+    (it loads the registry; a missing target or project refuses), a published file whose hash
+    matches is marked delivered, anything else is removed and delivered again; a refusal ends
+    `rejected` (plan `rejected`), files removed. Expiry and deletion edit the history message
+    (best effort; deletion says "🗑 deleted from the host").
+  - *Reject* (`huta reject`, the ❌ press): under `_snapshot-<t>` only, row `rejected`, plan
+    `rejected`, files removed.
+  - *Box answers.* `snapshot-status` and `snapshot-list` show only huta's own facts: id,
+    name, state, created, refusal code, size, sha256, file name and path under the outbox
+    once delivered, `delete_after`. Another box's id answers like a missing one. Every box op
+    sweeps the target first (try-lock: skipped while busy).
+  - *Client.* `huta snapshot request <p> <t> <name> [--reason …] [--wait]` (`--wait` polls
+    status until delivered or final, up to 45 min), `huta snapshot list <p> <t>`,
+    `huta snapshot status|rm <p> <t> <id>`, `huta snapshot get <p> <t> <id> [--out file]`
+    (pull: from the client's outbox; checks size and sha256, writes 0600 through a temp
+    file, never over an existing file).
 - **S4.** `huta-ssh`, `push-request`, client. Tests: a socketpair stream (exact length, short
   read, extra bytes, hash mismatch, wrong box, no stream without the header, ceiling, slow
   reader, broken pipe, one stream per box). Gate: fetch twice, then `rm`.

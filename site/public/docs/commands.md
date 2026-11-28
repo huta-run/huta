@@ -144,7 +144,7 @@ On refusal it prints `refused: <ExceptionType>: <reason>` to stderr and exits 1.
 
 ### `huta status <project> <target>`
 
-`status`, `log`, `jobs`, `logs`, `egress-log`, `traffic`, `crashes`, `diag` and `submit` work only for projects whose host registry names
+`status`, `log`, `jobs`, `logs`, `egress-log`, `traffic`, `crashes`, `diag`, `snapshot` and `submit` work only for projects whose host registry names
 this box in `boxes`; anything else answers `no project '<name>' for box <box>` (or `no release
 <id> for box <box>`), exactly as if it didn't exist.
 
@@ -320,6 +320,61 @@ such as a PEM key, is set by the operator on the host). While a release of the p
 applying values, the host answers `a release of myapp is applying secrets right now; send the
 value again in a few minutes`. There is no way to read a value back.
 
+### `huta snapshot …`: a sanitized copy of a target's data
+
+A copy of the target's data made by the repo's own `[[snapshot]]` command
+([contract.md](contract.md#snapshot)) from the last backup copy, without network or secrets,
+checked by the host, and sent to this box only after the owner approves that exact file.
+Needs the box in the project's `boxes` and `snapshot` on the target in the host registry.
+Delivery works on the **pull** transport; over push, `request` is refused (push delivery is
+*planned*), while `list`, `status` and `rm` work.
+
+```
+huta snapshot request <project> <target> <name> [--reason "…"] [--wait]
+huta snapshot list    <project> <target>
+huta snapshot status  <project> <target> <id>
+huta snapshot get     <project> <target> <id> [--out file]
+huta snapshot rm      <project> <target> <id>
+```
+
+- **`request`** (op `snapshot`) asks for the snapshot `<name>` the live release declares and
+  prints its id (8 hex). `--reason` is shown to the owner as `box says: …`: one line, at most
+  200 printable characters, no control or bidi characters; secret values in it are redacted.
+  With `--wait` it keeps polling until the snapshot is delivered or ends (up to 45 minutes).
+  This box asking again for the same target and name while one is open gets the same id
+  (another box is refused while one is open). Refused
+  before anything is made (and not counted against the daily limit): the target allows no
+  snapshots, nothing is live, the live release doesn't declare the name, there is no backup
+  copy or it is older than the host's `max_age`, a bad reason, or (pull) the host has no
+  `owner_gid`. One open snapshot per target, and at most `per_day` accepted requests per target
+  and day, failures included.
+- The host then prepares it (sanitize, `check`, validation, packing; this can take minutes),
+  and asks the owner with a `📦 DATA SNAPSHOT` message and ✅ Send / ❌ Reject. The owner has 30
+  minutes.
+- **`status`** / **`list`** (ops `snapshot-status`, `snapshot-list`) show only huta's own facts:
+  id, name, state, when it was asked for, a refusal code, size, sha256, and once delivered the
+  file's path under the outbox and when the host deletes it. `list` shows this box's
+  snapshots of the target only.
+- **`get`** (pull) copies the delivered file from your outbox mount, checks its size and
+  sha256 against `status`, and writes it 0600 through a temp file. It never writes over an
+  existing file. Without `--out`, the file keeps its own name in the current directory.
+- **`rm`** (op `snapshot-rm`) deletes the host's copy now (an open one is rejected first).
+  Otherwise the host deletes it after the registry's `keep` (default 24 hours).
+
+States: `preparing`, `ready` (waiting for the owner), `approved`, `delivered`, then `deleted`;
+or `failed`, `rejected`, `expired` (not approved within 30 minutes), `needs-human` (the
+host couldn't clean up; the operator's turn). Refusal codes: `sanitize-failed`,
+`check-failed`, `timeout`, `shape` (something other than plain files and directories with
+safe names), `too-big`, `secret-found`, `secrets-unreadable`, `no-backup`, `too-old`,
+`not-declared`, `no-room`, `no-outbox-room`, `delivery-failed`, `start-failed`,
+`interrupted` (the host stopped mid-way), `removed` (the operator removed it), `error`. You never get the command's output, file names from inside
+the snapshot, or which secret was found: they could carry data the owner never approved. The
+operator can read them with `sudo huta snapshot show <id>`.
+
+The delivered file is `<outbox>/snapshots/<id>/<project>-<target>-<name>.tar.gz`, readable by
+the dev user's group. Every agent that runs as that user can read it, also ones working on
+other projects. Delete your own copies when you are done; huta can't see them.
+
 ### Answers
 
 Each answer is one JSON object: `{"v": 1, "id": "<request id>", "ts": <unix>, "ok":
@@ -375,9 +430,10 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta secret list\|set\|rm _platform [NAME]` | the host's own tokens (`GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `BUGSINK_TOKEN`, `HEALTHCHECKS_API_KEY`, `MATOMO_TOKEN`); `set` reads the value from stdin; containers never get them |
 | `huta diag <project> <target> <name>` | as on dev; recorded with the operator's name |
 | `huta logs-collect` | store new slot output of every target, then apply the size caps (run every minute by `huta-logs.timer`) |
-| `huta snapshot list\|show\|rm\|sweep [id \| project [target]]` | data snapshots for dev boxes: the records (`show` adds the refusal's detail and the command's output, for the host only), and the sweep that expires, deletes and cleans up after them (run hourly by `huta-snapshot.timer`). Asking for a snapshot from a box is *planned* (docs/PLAN-snapshot.md) |
+| `huta snapshot list\|show\|rm\|sweep [id \| project [target]]` | data snapshots for dev boxes: the records (`show` adds the refusal's detail and the command's output, for the host only), and the sweep that expires, deletes and cleans up after them, and finishes a delivery a crash interrupted (run hourly by `huta-snapshot.timer`). `rm` rejects an open one first |
 | `huta snapshot prepare <project> <target> <name>` | make a snapshot on the host from the last backup copy of a data volume: the live release's `[[snapshot]]` command, then its `check`, no network or secrets; the result is validated (only plain files and directories, safe names, size caps, no secret or canary value in it) and packed. Refused with a code that says why |
-| `huta snapshot export <id> --out FILE\|-` | the operator's own copy of a ready snapshot (hash checked; recorded). Delivering one to a box is *planned* |
+| `huta snapshot export <id> --out FILE\|-` | the operator's own copy of a ready snapshot (hash checked; recorded). It bypasses the owner's tap, like `huta data export`. A box's snapshot goes to the box with `huta approve <id>` (or ✅ Send), never this |
+| `huta approve <id>` / `huta reject <id>` (snapshot) | send a snapshot a box asked for, or refuse it. Approve re-checks the registry, the box, the secret sources and the file's hash, then delivers (pull: the box's outbox); reject deletes it. Neither takes the target's lock |
 | `huta log [release] [-n N]` | events (default 50) |
 | `huta intake` | pull: process the inbox (run by `huta-intake.service`, triggered by `huta-intake.path`) |
 | `huta push-request` | push: one request from `huta-ssh` (run by `huta-push.socket`). A refused request is answered and exits 0; only a huta error fails the unit |

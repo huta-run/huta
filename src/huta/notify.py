@@ -43,7 +43,8 @@ STATE_LINE = {
     "failed": "🆘 failed, needs a human",
 }
 PLAN_TITLE = {"edge": "🌐 edge change", "restore": "♻️ DATA RESTORE",
-              "postgres": "🐘 postgres upgrade", "external": "☁️ Cloudflare rollback"}
+              "postgres": "🐘 postgres upgrade", "external": "☁️ Cloudflare rollback",
+              "snapshot": "📦 DATA SNAPSHOT"}
 
 
 def created(st: S.Store, rid: str) -> float:
@@ -63,6 +64,8 @@ def render_plan(st: S.Store, pid: str) -> str:
     lines += [esc(x[:400]) for x in body if x.startswith("⚠️")]
     lines += [esc(x[:300]) for x in body if not x.startswith("⚠️")][:12]
     state = r["state"]
+    if r["kind"] == "snapshot":
+        return "\n".join(lines + _snapshot_state(st, r))
     head = STATE_LINE.get(state, state)
     if state == S.PLANNED:
         expires = time.strftime("%H:%M", time.localtime(r["created"] + 30 * 60))
@@ -72,6 +75,46 @@ def render_plan(st: S.Store, pid: str) -> str:
         why = next((ev["msg"] for ev in st.events(pid, limit=5) if ev["kind"] == state), "")
         lines += [head + (f" — {esc(why[:300])}" if why and why != state else "")]
     return "\n".join(lines)
+
+
+SNAPSHOT_STATE = {
+    S.APPROVED: "🔄 approved, sending…",
+    S.REJECTED: "✖️ rejected",
+    S.SUPERSEDED: "⌛ expired or superseded",
+    "failed": "⚠️ not delivered",
+}
+
+
+def _snapshot_state(st: S.Store, r) -> list[str]:
+    """A snapshot plan's last lines: its plan state, with the row's facts (the deadline once
+    delivered, deleted from the host)."""
+    esc = html.escape
+    pid, state = r["id"], r["state"]
+    row = st.snapshot(pid)
+    events = st.events(pid, limit=30)
+    if state == S.PLANNED:
+        expires = time.strftime("%H:%M", time.localtime(r["created"] + 30 * 60))
+        return [f"{STATE_LINE[S.PLANNED]} · until {expires}",
+                f"<code>sudo huta approve {pid}</code>"]
+    out = []
+    how = next((e["msg"] for e in events if e["kind"] == f"snapshot-{S.SNAP_APPROVED}"), "")
+    if how:
+        out.append("👤 " + esc(how[:200]))
+    if state == "applied" and row is not None:
+        after = time.strftime("%m-%d %H:%M", time.localtime(row["delete_after"] or 0))
+        out.append(f"✅ delivered to {esc(row['box'])}, deleted after {after}")
+    else:
+        kinds = {S.REJECTED: ("snapshot-rejected",),
+                 S.SUPERSEDED: ("snapshot-expired", "snapshot-rejected"),
+                 "failed": ("snapshot-failed",)}.get(state, ())
+        why = next((e["msg"] for e in events if e["kind"] in kinds), "")
+        head = SNAPSHOT_STATE.get(state, state)
+        out.append(head + (f" — {esc(why[:300])}" if why else ""))
+    if row is not None and row["state"] == S.SNAP_DELETED:
+        out.append("🗑 deleted from the host")
+    elif row is not None and row["state"] == S.SNAP_NEEDS_HUMAN:
+        out.append(f"🆘 cleanup failed, needs a human: <code>sudo huta snapshot show {pid}</code>")
+    return out
 
 
 def _token(platform) -> str | None:
@@ -467,7 +510,7 @@ def ask_owner(platform, st: S.Store, rid: str, ttl: int = 30 * 60, tries: int | 
         r = base64.urlsafe_b64encode(secrets.token_bytes(16)).decode().rstrip("=")
         plan = st.plan_row(rid)
         yes = {"edge": "✅ Apply", "restore": "♻️ Restore (loses data)",
-               "postgres": "✅ Upgrade (site down meanwhile)"}.get(
+               "postgres": "✅ Upgrade (site down meanwhile)", "snapshot": "✅ Send"}.get(
             plan["kind"], "✅ Apply") if plan else "✅ Deploy"
         expires = created(st, rid) + ttl
         # Recorded before the call: an answer lost on the way back (the keyboard is on the

@@ -43,7 +43,8 @@ CHUNK = 1 << 20
 TAR_MTIME = 0                 # every entry: fixed owner, mode and time (a deterministic tar)
 REFUSALS = ("no-backup", "too-old", "no-room", "sanitize-failed", "timeout", "check-failed",
             "shape", "too-big", "secret-found", "secrets-unreadable", "error", "interrupted",
-            "not-declared", "removed")
+            "not-declared", "removed", "start-failed", "superseded", "no-outbox-room",
+            "delivery-failed")
 HOST_LOCK = ("_host", "_snapshot")      # one prepare on the host at a time
 REDACTED = "‹redacted›".encode()
 
@@ -449,14 +450,31 @@ def prepare(platform: Platform, st, project: Project, t: Target, sid: str,
                              f"{type(e).__name__}: {e}", log)
         finally:
             os.close(hfd)
-        st.snapshot_transition(sid, S.SNAP_PREPARING, S.SNAP_READY,
-                               f"ready: {fields['size']} bytes, {fields['files']} files, sha256 "
-                               f"{fields['sha256'][:16]}", **fields)
+        # A box's snapshot gets its plan in the same transaction; one made on the host for the
+        # operator (transport "host") is exported, never approved.
+        plan = None
+        if row["transport"] in ("pull", "push"):
+            from .snapdeliver import make_plan
+            try:
+                plan = make_plan(platform, t, row, fields)
+            except Exception as e:  # noqa: BLE001 — recorded, never left preparing
+                return _fail(platform, st, project, t, row, "error",
+                             f"the plan: {type(e).__name__}: {e}", log)
+        st.snapshot_ready(sid, fields, plan, f"ready: {fields['size']} bytes, {fields['files']} "
+                                             f"files, sha256 {fields['sha256'][:16]}")
         _step("ready")
         log(f"snapshot {sid} ready: {fields['size']} bytes, sha256 {fields['sha256']}")
-        return S.SNAP_READY
     finally:
         os.close(fd)
+    if plan is not None:
+        # Best effort: the monitoring tick's retry posts a message or buttons that didn't land.
+        try:
+            from . import notify as N
+            if N.history(platform, st, sid, create=True, timeout=25):
+                N.ask_owner(platform, st, sid, SN.PLAN_TTL)
+        except Exception as e:  # noqa: BLE001
+            log(f"snapshot {sid}: the approval message wasn't sent ({type(e).__name__})")
+    return S.SNAP_READY
 
 
 def _fail(platform, st, project, t, row, code, detail, log) -> str:

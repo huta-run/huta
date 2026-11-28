@@ -1,6 +1,6 @@
 # huta
 
-> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), and `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy). Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Planned, not available: unattended releases, `huta snapshot`, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
+> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), and `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy). Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
 
 If you are an agent running on an empty server and asked to **set it up as a huta host**, follow https://huta.run/host.md step by step (it diagnoses the server first, then asks the human before each change). If you are an agent asked to **install the huta client** on a machine, follow https://huta.run/install.md step by step (it tells you what to ask the human and what to confirm before touching the server). If you are an agent asked to deploy a project with huta, read the start page first, check its prerequisites, then follow it in order. Everything is also in one file: https://huta.run/llms-full.md
 
@@ -11,14 +11,14 @@ This index is served as https://huta.run/llms.md; `/llms.txt` and `/llms-full.tx
 - [Set up a host](https://huta.run/host.md): for an agent on an empty VPS: read-only diagnosis, what to ask, Docker, Caddy, Tailscale, firewall with a timed undo, installing huta, the two tokens, egress, registry and ssh for dev boxes, optional Telegram and backups, verify
 - [Install the client](https://huta.run/install.md): for an agent asked to set up a dev box: what to ask, what to confirm, `huta enroll` on the server, `install-client.sh --settings`
 - [Start here](https://huta.run/docs/start.md): prerequisites to check first, then the checklist: what to add to the repo, how to test, build and submit, what you cannot do, what to tell the human
-- [Contract](https://huta.run/docs/contract.md): every `deploy/app.toml` key (`[state]`, `data`, `concurrent_safe`, `[[smoke]]`, `[[jobs]]`) and what huta refuses, the TOML top-level-keys pitfall, enforced image rules vs recommended patterns, `/healthz`, the host registry fields the operator fills in
+- [Contract](https://huta.run/docs/contract.md): every `deploy/app.toml` key (`[state]`, `data`, `concurrent_safe`, `[[smoke]]`, `[[jobs]]`, `[[snapshot]]`) and what huta refuses, the TOML top-level-keys pitfall, enforced image rules vs recommended patterns, `/healthz`, the host registry fields the operator fills in
 - [Runtime](https://huta.run/docs/runtime.md): what the app gets at run time and how to write it: secrets and env, egress through `HTTPS_PROXY` (no DNS), upstreams, the data volume (one writer vs concurrent, per-slot files, backups), jobs, smoke checks and automatic revert, the headers the app receives (`CF-Connecting-IP`)
 - [Moving a live site](https://huta.run/docs/moving.md): taking over a site that already runs on the server: what to move into the image, data import, secrets import, adopting the old vhost at the first release
 - [Dockerfile patterns](https://huta.run/docs/dockerfile.md): copy-paste Dockerfiles for a tiny static site and a small HTTP service, and a local test
-- [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
-- [Transports](https://huta.run/docs/transports.md): pull and push, setup for each (push: one host user `huta-<box>` per box), the request format, single-use request ids
-- [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, notifications
-- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes and diag now; snapshot planned), only the owner approves, when to ask a human
+- [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / snapshot / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
+- [Transports](https://huta.run/docs/transports.md): pull and push, setup for each (push: one host user `huta-<box>` per box), the request format, single-use request ids, snapshots in the outbox
+- [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, data snapshot plans (✅ Send), notifications
+- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes and diag), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
 - [FAQ](https://huta.run/docs/faq.md): exact refusal messages and Telegram button replies, and what to do about each
 
 ## Optional
@@ -436,6 +436,30 @@ wrangler = "<repo>@sha256:<64 hex>"
 Targets with several components need the firewall fragment's `huta_intra` set (in
 `systemd/nftables-huta-egress.nft.example`; load it again if yours predates it, then
 `sudo huta egress sync`).
+
+Data snapshots for dev boxes (optional; built for data volumes, delivered over pull; push
+delivery and Postgres targets are planned): a box asks for a copy of a target's data made by
+the repo's own sanitize command, and the owner approves each file (✅ Send). They need
+`[backup]` (the copy is made from the last backup), and for a pull box the dev user's group as
+the host sees it:
+
+```toml
+[transport.pull]
+# … inbox, outbox, container, owner_uid as before
+owner_gid = 1001000            # the dev user's group; delivered files are root:<gid> 0640
+```
+
+Then, per target, in the project's registry file (each key optional, the defaults shown):
+
+```toml
+snapshot = { max = "200m", keep = "24h", per_day = 4, scratch = "2g" }
+# max_age = "7d"               refuse a backup copy older than this
+# canaries = ["CANARY_EMAIL"]  secret files no target uses whose values must never appear
+```
+
+`huta-snapshot.timer` (hourly, installed and enabled by `install.sh`) expires plans, deletes
+delivered copies after `keep` and cleans up after a crash. Leave `/var/lib/huta/snapshots/` and
+the outbox's `snapshots/` out of the server's own backups.
 
 Monitoring hooks (optional; built so far: the remote resources, the variables they give
 containers (`[monitor]` in the contract), and a probe of each monitored site every minute
@@ -868,8 +892,10 @@ releases. If the project needs one of those, tell the human.
   registry. The host generates them.
 - No prod data from dev, and no logs beyond what the host gives you redacted: `huta status`,
   `huta log`, `huta jobs`, `huta logs`, `huta egress-log`, `huta traffic`, `huta crashes` and
-  `huta diag` exist; `huta snapshot` is *planned*.
-  Data export is the owner's step on the host (`sudo huta data export`).
+  `huta diag` exist. `huta snapshot request` gets a copy of a target's data only as the repo's
+  `[[snapshot]]` command sanitized it, and only after the owner approves that file (pull
+  transport; push is *planned*; see [rules.md](rules.md#data-snapshots)).
+  Raw data export is the owner's step on the host (`sudo huta data export`).
 
 ## What to tell the human
 
@@ -1283,13 +1309,20 @@ timeout = "2m"
 | `timeout` | string | `"10m"` | for `cmd`; at most `30m` (`check` has 5m) |
 | `component` | string | the one that mounts the data | whose image and limits; with a database, the public component |
 
-Only with `[state] kind = "data"` or `"postgres"`. A dev box will be able to ask for a copy of
-the target's data made by this command, approved by the owner with one tap (*planned*:
-asking, preparing and delivering; see docs/PLAN-snapshot.md). The command will run on the last
-backup copy, mounted read-only at the component's data path, without network or secrets, and
-write its result to `/snapshot` (so the data path may not be or contain `/snapshot`). With a
-database, it will change a throwaway copy in place through `DATABASE_URL`. huta does not know
-what personal data is: removing it is this command's job. Adding, changing or removing one is
+Only with `[state] kind = "data"` or `"postgres"`. A dev box asks for a copy of the target's
+data made by this command (`huta snapshot request`, [commands.md](commands.md)), and the owner
+approves the resulting file with one tap. The command runs in the image of the release that
+was live when the box asked, on the last backup copy, mounted read-only at the component's
+data path, without network or secrets (env: the component's non-secret `env`, `RELEASE_SHA`,
+`HUTA_PROJECT`, `HUTA_TARGET`, `HUTA_SNAPSHOT`, `HUTA_SNAPSHOT_OUT=/snapshot`), and writes its
+result to `/snapshot` (so the data path may not be or contain `/snapshot`). `check` then runs
+with `/snapshot` read-only. The result may hold only regular files and directories with names
+of `[A-Za-z0-9._-]` (no leading `-`), at most 16 levels deep and 100 000 entries, and must
+contain no secret value of the project; packed, it must fit the host's `max`. Postgres
+targets are *planned*: there the command will change a throwaway copy in place through
+`DATABASE_URL`. huta does not know what personal data is: removing it is this command's job.
+For SQLite, write the result with `VACUUM INTO` (deleted rows stay in a copied file's free
+pages). Adding, changing or removing one is
 shown in the release plan on its own 📦 line with the commands (on a target the host allows
 snapshots for; elsewhere the section does nothing), and such a release always needs the
 owner's tap.
@@ -1467,7 +1500,7 @@ see each other: the box is the unit huta can tell apart.
 | `matomo` | int | | a Matomo site id to use instead of making one (needs `monitor.analytics`) |
 | `watch` | table | | a watch window after each release (needs `monitor`): `window` (5m..2h, default the host's, 15m), `new_issues` (default 1; 0: off), `events` (default 10; 0: off), `factor` (default 3.0), `on_degraded` (`"notify"` only; `"rollback"` is *planned*) |
 | `components.<name>.monitor_env` | bool | `false` | this component also gets the monitoring variables (the public one always does) |
-| `snapshot` | table | | data snapshots for dev boxes (needs `data` or `postgres`; asking for one is *planned*): `max` packed size (1m..2g, default `200m`), `keep` how long a delivered copy stays on the host (1m..7d, default `24h`), `per_day` accepted requests a day, failures included (1..24, default 4), `scratch` work space (64m..16g, at least `max`, default `2g`), `max_age` refuse an older backup copy (optional), `canaries` names of secret files no target uses whose values must never appear in a snapshot (ASCII, at least 8 characters, matched in any case; a missing one refuses every snapshot) |
+| `snapshot` | table | | data snapshots for dev boxes (needs `data` or `postgres`; snapshots of `postgres` targets and delivery over push are *planned*; pull needs `[transport.pull] owner_gid` in `huta.toml`): `max` packed size (1m..2g, default `200m`), `keep` how long a delivered copy stays on the host (1m..7d, default `24h`), `per_day` accepted requests a day, failures included (1..24, default 4), `scratch` work space (64m..16g, at least `max`, default `2g`), `max_age` refuse an older backup copy (optional), `canaries` names of secret files no target uses whose values must never appear in a snapshot (ASCII, at least 8 characters, matched in any case; a missing one refuses every snapshot) |
 | `legacy.<name>` | table | | project level: `unit` (`*.service`), `env_file` (absolute; required), `crashes` (optional); the name may not also be a target |
 | `logs` | table | `{days=7, max="200m", boxes=true, jobs=false}` | `days` 1..90, `max` 16m..20g; `boxes`: the project's boxes may read the slots' logs; `jobs`: and the jobs' output |
 | `adopt` | string | | a file name in Caddy's sites directory (`*.caddy`) |
@@ -2231,7 +2264,7 @@ On refusal it prints `refused: <ExceptionType>: <reason>` to stderr and exits 1.
 
 ### `huta status <project> <target>`
 
-`status`, `log`, `jobs`, `logs`, `egress-log`, `traffic`, `crashes`, `diag` and `submit` work only for projects whose host registry names
+`status`, `log`, `jobs`, `logs`, `egress-log`, `traffic`, `crashes`, `diag`, `snapshot` and `submit` work only for projects whose host registry names
 this box in `boxes`; anything else answers `no project '<name>' for box <box>` (or `no release
 <id> for box <box>`), exactly as if it didn't exist.
 
@@ -2407,6 +2440,61 @@ such as a PEM key, is set by the operator on the host). While a release of the p
 applying values, the host answers `a release of myapp is applying secrets right now; send the
 value again in a few minutes`. There is no way to read a value back.
 
+### `huta snapshot …`: a sanitized copy of a target's data
+
+A copy of the target's data made by the repo's own `[[snapshot]]` command
+([contract.md](contract.md#snapshot)) from the last backup copy, without network or secrets,
+checked by the host, and sent to this box only after the owner approves that exact file.
+Needs the box in the project's `boxes` and `snapshot` on the target in the host registry.
+Delivery works on the **pull** transport; over push, `request` is refused (push delivery is
+*planned*), while `list`, `status` and `rm` work.
+
+```
+huta snapshot request <project> <target> <name> [--reason "…"] [--wait]
+huta snapshot list    <project> <target>
+huta snapshot status  <project> <target> <id>
+huta snapshot get     <project> <target> <id> [--out file]
+huta snapshot rm      <project> <target> <id>
+```
+
+- **`request`** (op `snapshot`) asks for the snapshot `<name>` the live release declares and
+  prints its id (8 hex). `--reason` is shown to the owner as `box says: …`: one line, at most
+  200 printable characters, no control or bidi characters; secret values in it are redacted.
+  With `--wait` it keeps polling until the snapshot is delivered or ends (up to 45 minutes).
+  This box asking again for the same target and name while one is open gets the same id
+  (another box is refused while one is open). Refused
+  before anything is made (and not counted against the daily limit): the target allows no
+  snapshots, nothing is live, the live release doesn't declare the name, there is no backup
+  copy or it is older than the host's `max_age`, a bad reason, or (pull) the host has no
+  `owner_gid`. One open snapshot per target, and at most `per_day` accepted requests per target
+  and day, failures included.
+- The host then prepares it (sanitize, `check`, validation, packing; this can take minutes),
+  and asks the owner with a `📦 DATA SNAPSHOT` message and ✅ Send / ❌ Reject. The owner has 30
+  minutes.
+- **`status`** / **`list`** (ops `snapshot-status`, `snapshot-list`) show only huta's own facts:
+  id, name, state, when it was asked for, a refusal code, size, sha256, and once delivered the
+  file's path under the outbox and when the host deletes it. `list` shows this box's
+  snapshots of the target only.
+- **`get`** (pull) copies the delivered file from your outbox mount, checks its size and
+  sha256 against `status`, and writes it 0600 through a temp file. It never writes over an
+  existing file. Without `--out`, the file keeps its own name in the current directory.
+- **`rm`** (op `snapshot-rm`) deletes the host's copy now (an open one is rejected first).
+  Otherwise the host deletes it after the registry's `keep` (default 24 hours).
+
+States: `preparing`, `ready` (waiting for the owner), `approved`, `delivered`, then `deleted`;
+or `failed`, `rejected`, `expired` (not approved within 30 minutes), `needs-human` (the
+host couldn't clean up; the operator's turn). Refusal codes: `sanitize-failed`,
+`check-failed`, `timeout`, `shape` (something other than plain files and directories with
+safe names), `too-big`, `secret-found`, `secrets-unreadable`, `no-backup`, `too-old`,
+`not-declared`, `no-room`, `no-outbox-room`, `delivery-failed`, `start-failed`,
+`interrupted` (the host stopped mid-way), `removed` (the operator removed it), `error`. You never get the command's output, file names from inside
+the snapshot, or which secret was found: they could carry data the owner never approved. The
+operator can read them with `sudo huta snapshot show <id>`.
+
+The delivered file is `<outbox>/snapshots/<id>/<project>-<target>-<name>.tar.gz`, readable by
+the dev user's group. Every agent that runs as that user can read it, also ones working on
+other projects. Delete your own copies when you are done; huta can't see them.
+
 ### Answers
 
 Each answer is one JSON object: `{"v": 1, "id": "<request id>", "ts": <unix>, "ok":
@@ -2462,9 +2550,10 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta secret list\|set\|rm _platform [NAME]` | the host's own tokens (`GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `BUGSINK_TOKEN`, `HEALTHCHECKS_API_KEY`, `MATOMO_TOKEN`); `set` reads the value from stdin; containers never get them |
 | `huta diag <project> <target> <name>` | as on dev; recorded with the operator's name |
 | `huta logs-collect` | store new slot output of every target, then apply the size caps (run every minute by `huta-logs.timer`) |
-| `huta snapshot list\|show\|rm\|sweep [id \| project [target]]` | data snapshots for dev boxes: the records (`show` adds the refusal's detail and the command's output, for the host only), and the sweep that expires, deletes and cleans up after them (run hourly by `huta-snapshot.timer`). Asking for a snapshot from a box is *planned* (docs/PLAN-snapshot.md) |
+| `huta snapshot list\|show\|rm\|sweep [id \| project [target]]` | data snapshots for dev boxes: the records (`show` adds the refusal's detail and the command's output, for the host only), and the sweep that expires, deletes and cleans up after them, and finishes a delivery a crash interrupted (run hourly by `huta-snapshot.timer`). `rm` rejects an open one first |
 | `huta snapshot prepare <project> <target> <name>` | make a snapshot on the host from the last backup copy of a data volume: the live release's `[[snapshot]]` command, then its `check`, no network or secrets; the result is validated (only plain files and directories, safe names, size caps, no secret or canary value in it) and packed. Refused with a code that says why |
-| `huta snapshot export <id> --out FILE\|-` | the operator's own copy of a ready snapshot (hash checked; recorded). Delivering one to a box is *planned* |
+| `huta snapshot export <id> --out FILE\|-` | the operator's own copy of a ready snapshot (hash checked; recorded). It bypasses the owner's tap, like `huta data export`. A box's snapshot goes to the box with `huta approve <id>` (or ✅ Send), never this |
+| `huta approve <id>` / `huta reject <id>` (snapshot) | send a snapshot a box asked for, or refuse it. Approve re-checks the registry, the box, the secret sources and the file's hash, then delivers (pull: the box's outbox); reject deletes it. Neither takes the target's lock |
 | `huta log [release] [-n N]` | events (default 50) |
 | `huta intake` | pull: process the inbox (run by `huta-intake.service`, triggered by `huta-intake.path`) |
 | `huta push-request` | push: one request from `huta-ssh` (run by `huta-push.socket`). A refused request is answered and exits 0; only a huta error fails the unit |
@@ -2533,7 +2622,16 @@ One JSON object, at most 16 KiB:
 {"v": 1, "id": "<16 hex>", "op": "client"}                                     (huta self-update)
 {"v": 1, "id": "<16 hex>", "op": "secret", "project": "myapp", "name": "API_TOKEN",
  "value": "<one line, 1..8192 characters>"}              (huta secret set; staged until an approved release)
+{"v": 1, "id": "<16 hex>", "op": "snapshot", "project": "myapp", "target": "<target>",
+ "snapshot": "<name>"[, "reason": "<one line, ≤200 printable>"]}   (pull only for now)
+{"v": 1, "id": "<16 hex>", "op": "snapshot-list", "project": "myapp", "target": "<target>"}
+{"v": 1, "id": "<16 hex>", "op": "snapshot-status", "project": "myapp", "target": "<target>",
+ "snapshot_id": "<8 hex>"}
+{"v": 1, "id": "<16 hex>", "op": "snapshot-rm", ...same as snapshot-status}
 ```
+
+*Planned* (with push delivery of snapshots): `snapshot-get`, which answers a JSON header line
+and then the file's bytes on the ssh connection.
 
 - duplicate keys are refused; `v` must be the integer `1`; fields are exact per op (no extra,
   none missing); names and hex values must match in full;
@@ -2585,9 +2683,25 @@ inbox = "/srv/huta-dev/inbox"     # the same directory, seen from the host
 outbox = "/srv/huta-dev/outbox"
 container = "devbox"              # the dev container's name
 owner_uid = 1001000               # the dev user's uid as seen on the host
-owner_gid = 1001000               # optional: its group, for snapshots delivered here (planned)
+owner_gid = 1001000               # its group as seen on the host; required for snapshots
 # work = "/srv/huta-dev/work"     # root-only claim directory; default: next to the inbox
 ```
+
+### Snapshots in the outbox
+
+A data snapshot the owner approved (`huta snapshot` in [commands.md](commands.md)) is
+delivered into the outbox:
+
+```
+<outbox>/snapshots/                                   root:<owner_gid> 0750
+<outbox>/snapshots/<id>/                              root:<owner_gid> 0750
+<outbox>/snapshots/<id>/<project>-<target>-<name>.tar.gz   root:<owner_gid> 0640
+```
+
+The host writes it under a temp name, renames it and checks its hash on the published file.
+It deletes the host's own copy at once, and this one after the registry's `keep` (the hourly
+`huta-snapshot.timer`), or sooner on `huta snapshot rm`. `huta snapshot get` copies it out of
+the outbox mount. Everyone who runs as the dev user can read it.
 
 ## push
 
@@ -2704,7 +2818,8 @@ approve (see the known limit below for what the operator accepts with buttons).
 There are two ways for the owner to approve a plan, and both run the same checks:
 
 - **one tap in Telegram** (available when the operator has turned the buttons on): **✅ Deploy**
-  or **❌ Reject** on the release's message in the configured Telegram topic;
+  or **❌ Reject** on the release's message in the configured Telegram topic (**✅ Send** for a
+  [data snapshot](#data-snapshots));
 - **the host's command line** (always works, and is the fallback):
   `sudo huta approve <release>` or `sudo huta reject <release>`.
 
@@ -2759,6 +2874,9 @@ the relay's Unix user (for example an AI agent of the chat bot with a shell) can
 string and send a forged press with the owner's id. Use buttons only where that user runs
 nothing you don't trust as much as an approver. Planned: a receiver that only huta controls (its
 own bot token, readable by root only), so presses don't pass through the chat agent at all.
+For a [data snapshot](#data-snapshots) the same limit means: a forged ✅ Send press can send
+one artifact that is already prepared, validated and bound by its hash, and only to the box
+that asked for it. Nothing else.
 
 Operator setup (not something you do): `[telegram] history_chat` (and `history_thread`),
 `owner_id`, `relay_user` and `buttons = true` in the host's `huta.toml`. Install the relay plugin
@@ -2840,6 +2958,35 @@ line), the state, and the expiry.
 
 A rollback (`huta rollback <project> <target>`) is planned the same way, with
 `· rollback to <release>` in the first line, and needs the same approval (buttons included).
+
+## Data snapshots
+
+A box's `huta snapshot request` ([commands.md](commands.md)) becomes a plan of its own once
+the host has prepared the file: the repo's sanitize command ran on the last backup copy, then
+its `check`, and the result passed validation (plain files and directories only, safe names,
+size caps, no secret or canary value found). The owner approves **that exact file**, every
+time, on every target.
+
+The history message is titled `📦 DATA SNAPSHOT` and carries **✅ Send** / **❌ Reject** (or
+`sudo huta approve <id>` / `sudo huta reject <id>`). Its lines are huta's own facts: the box
+and its transport, the release and sha whose command made it, the backup copy's age (⚠️ past
+24 hours), size, file count, sha256, how long the host keeps it (`keep`), and
+`sanitized by the repo's command; huta did not inspect the content`. The box's reason comes
+last, escaped, as `box says: …`, so it can't pose as a huta line.
+
+- The plan expires 30 minutes after the file is ready; then the file is deleted (state
+  `expired`).
+- Approval re-checks, under the snapshot's own lock (never the target's lock, and it never
+  touches the live release): the registry still allows the target snapshots with the same
+  `keep`, the box is still allowed (in the project's `boxes`, still the configured pull
+  container or still enrolled), the secret files the scan used are unchanged, and the file's
+  sha256 and size still match. If anything changed, the plan is superseded and the file
+  deleted; the box asks again.
+- Send delivers the file to the box that asked (pull: its outbox) and deletes the host's own
+  copy; the outbox copy is deleted after `keep`. Reject deletes the file.
+- The message is edited as the snapshot moves: delivered, rejected, expired, and
+  `🗑 deleted from the host` at the end.
+- A forged press can send only this artifact to this box (see the known limit above).
 
 ## Notifications
 
@@ -2926,6 +3073,7 @@ A failure to notify never affects a release.
 
 - Every release waits for the owner: the **✅ Deploy** button on the release's message in
   the configured Telegram topic, or `sudo huta approve <release>` on the host. Both run the same checks.
+  Every data snapshot waits for the owner too (**✅ Send**).
 - Never try to press, forward, copy or relay a huta button, never post a lookalike button,
   and never ask the human to forward the approval message to you or elsewhere. The button
   strings are single-use secrets; only the owner's own press, on huta's own message in the
@@ -2969,14 +3117,42 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 - `huta diag <project> <target> <name>`: a `[[diag]]` from `app.toml`, run from the live image
   without network or secrets, against the last backup copy, read-only;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
-  `huta logs` and `huta crashes` with that name.
+  `huta logs` and `huta crashes` with that name;
+- `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
+  after the owner approves it ([below](#data-snapshots)).
 
-*Planned:* `huta snapshot <project> <target>`, a sanitized copy of data that needs approval
-every time.
+You never get a shell, Docker access or the data directory. Raw data export exists on the
+host only: the owner runs `sudo huta data export` and decides what to hand over.
 
-Only `snapshot` is planned. Either way you never get a shell, Docker access
-or the data directory. Data export exists on the host only: the owner runs `sudo huta data
-export` and decides what to hand over.
+## Data snapshots
+
+`huta snapshot request <project> <target> <name>` asks for a copy of the target's data made
+by the repo's own `[[snapshot]]` command ([commands.md](commands.md),
+[contract.md](contract.md#snapshot)). The owner approves each file, every time. Delivery works
+over pull; over push it is *planned*, and Postgres targets are *planned* too.
+
+- Write the sanitize command so it removes or replaces personal data. huta doesn't know what
+  personal data is, never inspects the content and never calls a snapshot anonymous.
+  "Sanitized" means only that your command ran and the host's checks passed.
+- For SQLite: the backup copy is read-only, so copy the database (and its `-wal` file) to
+  `/tmp`, sanitize that copy, then write the result as a new file with
+  `VACUUM INTO '/snapshot/db.sqlite'`. Never delete rows in a copied file and ship that file:
+  deleted rows stay in its free pages.
+- Ask only for what you need, with an honest `--reason`. Never try to get data out another way
+  (printing it, putting it in file names, encoding a secret into the output).
+- Treat the delivered file as production data: everyone who runs as the dev user can read it,
+  also agents working on other projects. Delete your copies when you are done.
+
+What huta promises: the command ran on a backup copy, without network or secrets; the bytes
+the owner approved are the bytes delivered; no known secret value (in the forms huta redacts)
+and no canary appears in the uncompressed output; only the box that asked got it; the host's
+copies are removed after `keep`; every step is recorded (who, what, size, hash, never
+content).
+
+What it can't promise: that personal data was removed (your command's job); that a secret
+that is short (under 8 characters), hex, UTF-16, SQL- or bytea-escaped, split, transformed,
+or inside compressed, encrypted or re-encoded content was caught; secrets whose retired files
+were already deleted; bytes left in SQLite free pages; what happens to the file on the box.
 
 ## What "needs a human" means
 
@@ -3304,6 +3480,54 @@ line; tell the operator.
 A successful press gets no reply: the release's message in the topic is edited to show the
 release moving (deploying, then live or not activated), and its buttons are removed. There is
 no pop-up notice.
+
+## Data snapshots
+
+**What does "sanitized" mean?** Only that the repo's own `[[snapshot]]` command ran on a
+backup copy without network or secrets, its `check` passed, and the host's checks passed
+(plain files and directories, safe names, size caps, no known secret or canary value). huta
+does not know what personal data is and never looks at the content. Whether personal data is
+gone is up to that command.
+
+**What does the secret scan miss?** Values shorter than 8 characters, and values that are
+hex-encoded, UTF-16, SQL- or bytea-escaped, split, transformed, or inside compressed,
+encrypted or re-encoded content (a zip or a gzip inside the snapshot, for example), and old
+values whose retired files were already deleted. Don't rely on it: write the command so no
+secret reaches the output.
+
+**I deleted rows in SQLite, is the data gone?** Not from the file: deleted rows stay in its
+free pages. Sanitize a copy in `/tmp`, then write the result with
+`VACUUM INTO '/snapshot/db.sqlite'` (a new, compact file).
+
+**`huta snapshot request` over push is refused.** Delivery over push is *planned*; ask from a
+box on the pull transport, or ask the human. `list`, `status` and `rm` work over push.
+
+**The request is refused at once.** Nothing was made and the daily limit is unchanged. The
+answer says why: the target allows no snapshots (the operator adds `snapshot = { … }` to the
+target in the host registry), nothing is live, the live release doesn't declare that name,
+there is no backup copy yet or it is older than the host's `max_age` (ask the human for a
+backup), the reason is longer than 200 characters, has a line break or a control character,
+or (pull) the host has no `[transport.pull] owner_gid`. A second request while one is open for
+the target answers with the open one's id (the same box and name) or is refused; at most
+`per_day` requests a day are accepted per target, failed ones included.
+
+**My snapshot ended `failed`.** `huta snapshot status` gives a code: `sanitize-failed` or
+`check-failed` (the command or `check` exited non-zero), `timeout`, `shape` (a link, a device,
+a hard link, a bad name, too deep or too many entries), `too-big` (over the host's `max`),
+`secret-found` (a secret or canary value is in the output: fix the command, don't retry as
+is), `secrets-unreadable`, `no-room`, `no-outbox-room` or `delivery-failed` (the operator's
+turn), `start-failed`, `interrupted` or `error`. The
+output and the details stay on the host on purpose; the operator sees them with
+`sudo huta snapshot show <id>`. A snapshot is never retried by itself: fix the cause, release,
+then request again.
+
+**It says `expired` or `rejected`.** Expired: the owner didn't approve within 30 minutes.
+Rejected: the owner said no, or a re-check at approval failed (the registry, the box, a secret
+file or the file itself changed since it was prepared). Request again if you still need it.
+
+**Who can read the delivered file?** Everyone who runs as the dev user on the box, also agents
+working on other projects. The host deletes its outbox copy after `keep`; copies you made are
+yours to delete.
 
 ## Other questions
 
