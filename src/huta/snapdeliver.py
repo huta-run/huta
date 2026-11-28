@@ -498,6 +498,11 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[os.write(fd, view):]
 
 
+def _sync_up(*fds: int) -> None:
+    for fd in fds:
+        os.fsync(fd)
+
+
 def _publish(platform: Platform, row, src: int) -> None:
     """<outbox>/snapshots/<id>/<file>: through a temp file (O_EXCL), fsync, rename, fsync the
     directories, then the published file hashed again. A published copy that already matches
@@ -513,6 +518,9 @@ def _publish(platform: Platform, row, src: int) -> None:
             try:
                 _unlink(ifd, tmp)
                 if _published_ok(ifd, fname, row):
+                    # A recovery: the copy is there, but its directory entries may not be
+                    # on disk yet; the fsyncs below still run.
+                    _sync_up(ifd, sfd, rfd)
                     return
                 _unlink(ifd, fname)
                 v = os.fstatvfs(ifd)

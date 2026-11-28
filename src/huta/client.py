@@ -693,13 +693,16 @@ def _snap_get(a) -> int:
             raise ClientError(f"{path} in the outbox is not a plain file")
         dfd = os.open(str(dest.parent), dirflags)
         fds.append(dfd)
-        tmp = f".{dest.name}.partial"
-        try:
-            out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
-                          dir_fd=dfd)
-        except FileExistsError:
-            raise ClientError(f"{dest.parent / tmp} exists (an earlier get?); remove it "
-                              "first") from None
+        # Staged in a private 0700 directory held by its fd: another user of a shared
+        # directory can't swap the checked file before it is linked into place.
+        tdir = tempfile.mkdtemp(prefix=f".{dest.name}.", suffix=".partial", dir=dest.parent)
+        tdfd = os.open(tdir, dirflags | os.O_NOFOLLOW)
+        fds.append(tdfd)
+        if os.fstat(tdfd).st_uid != os.geteuid():
+            raise ClientError(f"{tdir}: not this user's")
+        tmp = "data"
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                      dir_fd=tdfd)
         try:
             h, n = hashlib.sha256(), 0
             with os.fdopen(out, "wb", closefd=False) as f:
@@ -717,15 +720,19 @@ def _snap_get(a) -> int:
             if h.hexdigest() != digest:
                 raise ClientError(f"{path}: sha256 doesn't match the host's; not copied")
             try:
-                os.link(tmp, dest.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+                os.link(tmp, dest.name, src_dir_fd=tdfd, dst_dir_fd=dfd)
             except FileExistsError:
                 raise ClientError(f"{dest} exists; huta never writes over a file") from None
             os.fsync(dfd)
         finally:
             os.close(out)
             try:
-                os.unlink(tmp, dir_fd=dfd)
+                os.unlink(tmp, dir_fd=tdfd)
             except FileNotFoundError:
+                pass
+            try:
+                os.rmdir(os.path.basename(tdir), dir_fd=dfd)
+            except OSError:
                 pass
     finally:
         for fd in reversed(fds):
