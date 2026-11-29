@@ -1552,7 +1552,8 @@ def cmd_press(a):
                            check=True, capture_output=True, timeout=20)
             toast, ok = f"Rolling {name} back…", True
         elif kind == "a":
-            st.event("button", "Deploy pressed in Telegram", rid, r["project"], r["target"])
+            st.event("button", ("Send" if pr and pr["kind"] == "snapshot" else "Deploy")
+                     + " pressed in Telegram", rid, r["project"], r["target"])
             subprocess.run(["systemd-run", f"--unit=huta-approve-{rid}", "--collect", "--quiet",
                             f"--property=TimeoutStartSec={approve_minutes(r)}min",
                             "/usr/local/sbin/huta", "approve", rid, "--via", "telegram"],

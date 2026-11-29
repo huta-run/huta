@@ -598,7 +598,9 @@ def _snap_text(v) -> str:
         out.append(f"  {_bytes(v.get('size'))} packed, sha256 {v.get('sha256')}")
     if v.get("path"):
         out.append(f"  in the outbox: {v['path']}")
-    if v.get("delete_after"):
+    if v.get("deleted"):
+        out.append(f"  deleted at {_when(v['deleted'])}")
+    elif v.get("delete_after"):
         out.append(f"  the host deletes it at {_when(v['delete_after'])}")
     return "\n".join(out)
 
@@ -611,7 +613,8 @@ def _snap_table(views) -> str:
         if not isinstance(v, dict):
             continue
         rows.append((str(v.get("id")), str(v.get("name")), str(v.get("state")),
-                     _ago(v.get("created")), _bytes(v.get("size")), _when(v.get("delete_after")),
+                     _ago(v.get("created")), _bytes(v.get("size")),
+                     _when(v.get("deleted") or v.get("delete_after")),
                      str(v.get("refusal") or "")))
     w = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     return "\n".join("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows)

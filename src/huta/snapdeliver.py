@@ -562,6 +562,7 @@ def _publish(platform: Platform, row, src: int) -> None:
 # ------------------------------------------------------------------ what a box sees
 
 BOX_FIELDS = ("id", "name", "state", "created", "refusal", "size", "sha256", "delete_after")
+BOX_DERIVED = ("deleted", "file", "path")   # set by box_view from the row, never more
 
 
 def box_rows(st, project: str, target: str, box: str, transport: str, limit: int = 50) -> list:
@@ -574,6 +575,9 @@ def box_rows(st, project: str, target: str, box: str, transport: str, limit: int
 def box_view(platform: Platform, row) -> dict:
     """Only huta's own facts: never the output, events, file names inside or the reason."""
     v = {k: row[k] for k in BOX_FIELDS}
+    if row["state"] == S.SNAP_DELETED:
+        # Gone already: when it went, not when it was due (an `rm` or reject goes early).
+        v["delete_after"], v["deleted"] = None, row["updated"]
     if row["state"] == S.SNAP_DELIVERED and row["transport"] == "pull":
         v["file"] = outbox_file(row)
         v["path"] = outbox_path(row)

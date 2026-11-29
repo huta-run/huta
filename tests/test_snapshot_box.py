@@ -153,6 +153,9 @@ class Ops(Base):
         r = self.ask("snapshot-rm", snapshot_id=sid)
         self.assertEqual(r["state"], S.SNAP_DELETED)
         self.assertIsNone(self.h.outbox_entries(sid))
+        gone = self.ask("snapshot-status", snapshot_id=sid)["snapshot"]
+        self.assertIsNone(gone["delete_after"], "not the time it was due")
+        self.assertAlmostEqual(gone["deleted"], time.time(), delta=60)
 
     def test_every_op_sweeps_the_target_first(self):
         sid = self.ask("snapshot", snapshot="db")["snapshot_id"]
@@ -188,7 +191,8 @@ class Ops(Base):
                 for bad in ("checked", "wrote 2 files", SECRET, "my private note", *details):
                     self.assertNotIn(bad, blob)
         v = self.ask("snapshot-status", snapshot_id=sid)["snapshot"]
-        self.assertEqual(set(v), set(SD.BOX_FIELDS))
+        self.assertLessEqual(set(SD.BOX_FIELDS), set(v))
+        self.assertLessEqual(set(v), set(SD.BOX_FIELDS) | set(SD.BOX_DERIVED))
 
 
 class Push(Base):

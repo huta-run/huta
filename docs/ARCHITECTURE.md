@@ -568,7 +568,7 @@ stream, op `snapshot-get`; S4) and Postgres targets (a scratch server; S5).
 - **Box answers.** `snapshot-list` (the box's own rows of the target), `snapshot-status` and
   `snapshot-rm` (`snapshot_id`, 8 hex) work on both transports and show only huta's facts: id,
   name, state, created, refusal code, size, sha256, the file's name and path under the outbox
-  once delivered, `delete_after`. Never the command's output, file names inside the artifact
+  once delivered, `delete_after` (a deleted one: `deleted`, when it went). Never the command's output, file names inside the artifact
   or which secret was found. Another box's id answers like a missing one. `snapshot-rm`
   deletes the host's copies now (an open snapshot is rejected first). Every box op sweeps the
   target first (try-lock: skipped while busy).

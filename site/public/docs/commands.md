@@ -353,8 +353,8 @@ huta snapshot rm      <project> <target> <id>
   minutes.
 - **`status`** / **`list`** (ops `snapshot-status`, `snapshot-list`) show only huta's own facts:
   id, name, state, when it was asked for, a refusal code, size, sha256, and once delivered the
-  file's path under the outbox and when the host deletes it. `list` shows this box's
-  snapshots of the target only.
+  file's path under the outbox and when the host deletes it; once deleted, when it was.
+  `list` shows this box's snapshots of the target only.
 - **`get`** (pull) copies the delivered file from your outbox mount, checks its size and
   sha256 against `status`, and writes it 0600 through a temp file. It never writes over an
   existing file. Without `--out`, the file keeps its own name in the current directory.

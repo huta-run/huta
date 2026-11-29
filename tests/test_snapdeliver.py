@@ -581,6 +581,8 @@ class Telegram(Base):
         [argv] = runs
         self.assertEqual(argv[-4:], ["approve", self.sid, "--via", "telegram"])
         self.assertIn("--property=TimeoutStartSec=30min", argv)
+        self.assertIn("Send pressed in Telegram",
+                      [e["msg"] for e in self.st.events(self.sid) if e["kind"] == "button"])
 
     def test_reject_press(self):
         self.sid = self.h.ready()
