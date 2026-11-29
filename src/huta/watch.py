@@ -641,7 +641,7 @@ def one_tap_clean(t: Target, rel) -> tuple[bool, str]:
         return False, "the plan changes more than code"
     if (plan.get("migration") or {}).get("run"):
         return False, "the plan migrates data"
-    if plan.get("staged_secrets"):
+    if plan.get("staged_secrets") or plan.get("box_staged"):
         return False, "the plan applies staged secrets"
     if plan.get("external"):
         return False, "the plan publishes external content"

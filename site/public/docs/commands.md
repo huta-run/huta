@@ -446,6 +446,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta secret import <project> NAME… --from <env file>` | copy named keys from an existing `.env` (without names: every secret the registry lists); drops staged values for those names |
 | `huta secret rm <project> <NAME>…` | remove secrets (live and staged) |
 | `huta secret discard <project> <NAME>…` | drop a value a box staged, keep the live one (a plan that listed it can no longer be approved) |
+| `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. Setting values from a box (`huta env set\|import` on dev) is *planned* |
 | `huta data status <project> <target>` | volume size, use, mount, last local and off-site backup |
 | `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |

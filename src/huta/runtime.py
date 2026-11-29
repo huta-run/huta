@@ -192,11 +192,16 @@ def claim_staged(platform: Platform, project: str, rid: str, planned: dict[str, 
     on the claimed file: a value a box sends meanwhile lands beside it and stays staged, so it
     can't slip in between check and rename. On any mismatch every claim goes back and
     ConfigError is raised; nothing changed."""
-    d = staged_dir(platform, project)
+    _claim(staged_dir(platform, project), rid, planned,
+           lambda c: read_secret(c, remember=False))   # same checks as a live secret; not a needle yet
+
+
+def _claim(d: Path, rid: str, planned: dict[str, str], check, fingerprint=None) -> None:
+    fingerprint = fingerprint or _fingerprint
     done: list[str] = []
     try:
         for n, fp in sorted(planned.items()):
-            if not ENV_NAME_RE.match(n):
+            if not ENV_NAME_RE.fullmatch(n):
                 raise ConfigError(f"bad secret name {n!r} in the plan")
             c = _journal(d, CLAIM, rid, n)
             try:
@@ -204,9 +209,9 @@ def claim_staged(platform: Platform, project: str, rid: str, planned: dict[str, 
             except FileNotFoundError:
                 raise ConfigError(f"the staged value of {n} is gone since planning") from None
             done.append(n)
-            if _fingerprint(c) != fp:
+            if fingerprint(c) != fp:
                 raise ConfigError(f"the staged value of {n} changed since planning")
-            read_secret(c, remember=False)   # same checks as a live secret; not a needle yet
+            check(c)
     except BaseException:
         for n in done:
             _restage(d, n, _journal(d, CLAIM, rid, n))
@@ -217,12 +222,26 @@ def claim_staged(platform: Platform, project: str, rid: str, planned: dict[str, 
 def promote_claimed(platform: Platform, project: str, rid: str, applied: list[str]) -> None:
     """Make the claimed values live, keeping each old value aside first. `applied` grows as each
     one goes live, so a caller sees what changed even if this raises."""
-    d, live = staged_dir(platform, project), secret_dir(platform, project)
+    _promote(staged_dir(platform, project), secret_dir(platform, project), rid, applied)
+
+
+def _promote(d: Path, live: Path, rid: str, applied: list[str]) -> None:
     for c in sorted(d.iterdir()):
         j = _parse_journal(c.name)
         if not j or j[0] != CLAIM or j[1] != rid:
             continue
         n = j[2]
+        if os.lstat(c).st_size == 0:
+            # A removal (box env only: an empty staged file; values are never empty). The live
+            # file moves to .prev in one rename, so it is either live or kept aside, never lost.
+            if (live / n).exists():
+                os.rename(live / n, _journal(d, PREV, rid, n))
+                _fsync_dir(live)
+            _fsync_dir(d)
+            c.unlink()
+            _fsync_dir(d)
+            applied.append(n)
+            continue
         if (live / n).exists():
             os.link(live / n, _journal(d, PREV, rid, n))
         else:
@@ -238,7 +257,10 @@ def settle_secrets(platform: Platform, project: str, rid: str, keep: bool) -> li
     """After the release's outcome: keep the new values (drop the old copies) or put the old
     values back and stage the new ones again (unless a newer value was sent meanwhile).
     Returns the names it reverted."""
-    d, live = staged_dir(platform, project), secret_dir(platform, project)
+    return _settle_dir(staged_dir(platform, project), secret_dir(platform, project), rid, keep)
+
+
+def _settle_dir(d: Path, live: Path, rid: str, keep: bool) -> list[str]:
     if not d.is_dir():
         return []
     reverted = []
@@ -247,8 +269,22 @@ def settle_secrets(platform: Platform, project: str, rid: str, keep: bool) -> li
         if not j or j[1] != rid:
             continue
         kind, _, n = j
-        if kind == CLAIM:                 # claimed, never promoted
+        if kind == CLAIM:                 # claimed, never promoted (or a removal's leftover)
             _restage(d, n, p)
+            continue
+        if kind == PREV and not os.path.lexists(live / n):
+            # A removal that went through (a replacement keeps the live file throughout).
+            if keep:
+                retire(p, live, n)        # the old value, removed for good
+            else:
+                try:                      # the removal is staged again…
+                    os.close(os.open(d / n, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                                     | os.O_NOFOLLOW, 0o600))
+                except FileExistsError:
+                    pass                  # …unless a newer edit was sent meanwhile
+                os.replace(p, live / n)   # the old value is live again
+                reverted.append(n)
+            p.unlink(missing_ok=True)
             continue
         promoted = (live / n).exists() and not (
             kind == PREV and os.lstat(live / n).st_ino == os.lstat(p).st_ino)
@@ -273,7 +309,10 @@ def settle_secrets(platform: Platform, project: str, rid: str, keep: bool) -> li
 
 def pending_journal(platform: Platform, project: str) -> set[str]:
     """Release ids with an apply that hasn't been settled."""
-    d = staged_dir(platform, project)
+    return _pending(staged_dir(platform, project))
+
+
+def _pending(d: Path) -> set[str]:
     if not d.is_dir():
         return set()
     return {j[1] for p in d.iterdir() if (j := _parse_journal(p.name))}
@@ -452,6 +491,233 @@ def box_env(platform: Platform, project: Project, t: Target,
         out[n] = v if with_values else SECRET_PLACEHOLDER
     if total > BOX_MAX_BYTES:
         raise ConfigError(f"{where}: {total} bytes of values, at most {BOX_MAX_BYTES}")
+    return out
+
+
+# Edits wait in .box/<target>/.staged/<NAME> until a release of that target the owner approves
+# applies them: a value is a file with it, a removal an empty file (values are never empty).
+# Applying uses the same journal as operator secrets (claim, .prev/.none, settle by outcome),
+# per target, under the project's secrets lock.
+
+def box_staged_dir(platform: Platform, project: str, target: str) -> Path:
+    return box_dir(platform, project, target) / STAGED
+
+
+def _box_root_dirs(platform: Platform, project: str, target: str) -> Path:
+    """Create (root 0700) and return the target's staged directory."""
+    d = box_dir(platform, project, target)
+    for x in (secret_dir(platform, project), d.parent, d, d / STAGED):
+        _root_dir(x)
+    return d / STAGED
+
+
+def box_live(platform: Platform, project: str, target: str) -> dict[str, str]:
+    """{name: fingerprint} of the live box values (what a plan records and approval checks)."""
+    d = box_dir(platform, project, target)
+    if not d.is_dir():
+        return {}
+    return {p.name: _box_fp(p) for p in sorted(d.iterdir())
+            if not p.name.startswith(".") and _box_name(p.name)}
+
+
+def box_staged(platform: Platform, project: str, target: str) -> dict[str, str]:
+    """{name: fingerprint} of the staged edits (values and removals)."""
+    d = box_staged_dir(platform, project, target)
+    if not d.is_dir():
+        return {}
+    return {p.name: _box_fp(p) for p in sorted(d.iterdir())
+            if _box_name(p.name) and stat.S_ISREG(os.lstat(p).st_mode)}
+
+
+def _box_fp(p: Path) -> str | None:
+    """Like _fingerprint (inode, mtime, size), for the store's owner (_ROOT_UID)."""
+    try:
+        st_ = os.lstat(p)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(st_.st_mode) or st_.st_uid != _ROOT_UID:
+        return None
+    return f"{st_.st_ino}:{st_.st_mtime_ns}:{st_.st_size}"
+
+
+def box_edits(platform: Platform, project: Project, t: Target) -> dict[str, str | None]:
+    """The staged edits as they would apply: name -> new value, or None for a removal. Checked
+    together with what is live (names, values, caps), so a plan never lists a batch that would
+    then refuse to start. Raises ConfigError."""
+    out = _box_pending(platform, project, t)
+    if out:
+        _box_caps({**box_env(platform, project, t), **out}, f"box env of {project.name}/{t.name}")
+    return out
+
+
+def _box_pending(platform: Platform, project: Project, t: Target) -> dict[str, str | None]:
+    """box_edits without the caps: staging checks those on what the new batch would leave, so
+    a batch a crash cut in half (more names for a moment than its whole) can be sent again."""
+    where = f"box env of {project.name}/{t.name}"
+    staged = box_staged(platform, project.name, t.name)
+    if not staged:
+        return {}
+    if not box_enabled(t):
+        raise ConfigError(f"{where}: box_env is off for this target but edits are staged "
+                          f"({', '.join(staged)}); discard them")
+    box_env(platform, project, t)        # the live store must be sound as well
+    d = box_staged_dir(platform, project.name, t.name)
+    out: dict[str, str | None] = {}
+    for n in staged:
+        why = box_refusal(platform, project, n)
+        if why:
+            raise ConfigError(f"{where}: staged {n}: {why}; discard it")
+        v = _read_box(d / n, where)
+        if v == "":
+            out[n] = None
+        elif not box_value_ok(v):
+            raise ConfigError(f"{where}: staged {n}: not a one-line value")
+        else:
+            out[n] = v
+    return out
+
+
+def _box_caps(env: dict[str, str | None], where: str) -> None:
+    env = {k: v for k, v in env.items() if v is not None}
+    if len(env) > BOX_MAX_NAMES:
+        raise ConfigError(f"{where}: {len(env)} names, at most {BOX_MAX_NAMES}")
+    total = sum(len(v.encode()) for v in env.values())
+    if total > BOX_MAX_BYTES:
+        raise ConfigError(f"{where}: {total} bytes of values, at most {BOX_MAX_BYTES}")
+
+
+def box_stage(platform: Platform, project: Project, t: Target,
+              edits: dict[str, str | None]) -> list[str]:
+    """Stage a batch: name -> value, or None to remove a live name. The whole batch is checked
+    first (names, values, the caps of what would result with everything already staged) and
+    refused whole; then each edit is written (unique temp file, rename, directory fsync). The
+    caller holds the project's secrets lock. Sending the same value again changes nothing.
+    Returns the names whose staged edit changed."""
+    where = f"box env of {project.name}/{t.name}"
+    if not box_enabled(t):
+        raise ConfigError(f"{where}: box_env is off for this target")
+    if not edits:
+        raise ConfigError(f"{where}: nothing to stage")
+    live = box_env(platform, project, t)
+    pending = _box_pending(platform, project, t)
+    for n, v in edits.items():
+        why = box_refusal(platform, project, n)
+        if why:
+            raise ConfigError(f"{where}: {n}: {why}")
+        if v is None:
+            if n not in live:
+                raise ConfigError(f"{where}: {n} is not set (discard drops a staged edit)")
+        elif not box_value_ok(v):
+            raise ConfigError(f"{where}: {n}: one line of 1..{BOX_VALUE_MAX} characters, no "
+                              "control characters")
+    _box_caps({**live, **pending, **edits}, where)
+    d = _box_root_dirs(platform, project.name, t.name)
+    changed = []
+    # Removals first: a batch cut short by a crash then holds no more names than its whole.
+    for n, v in sorted(edits.items(), key=lambda kv: (kv[1] is not None, kv[0])):
+        if n in pending and pending[n] == v:
+            continue                       # this exact edit is already staged
+        if n not in pending and v is not None and live.get(n) == v:
+            continue                       # already the live value, nothing to apply
+        want = "" if v is None else v
+        tmp = d / f".{n}.{os.getpid()}.{secrets.token_hex(6)}.new"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, want.encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, d / n)
+        changed.append(n)
+    _fsync_dir(d)
+    return changed
+
+
+def box_discard(platform: Platform, project: str, target: str, names=None) -> list[str]:
+    """Drop staged edits (all, or the named ones); live values stay. The caller holds the
+    project's secrets lock."""
+    d = box_staged_dir(platform, project, target)
+    if not d.is_dir():
+        return []
+    out = []
+    for n in sorted(box_staged(platform, project, target)):
+        if names is None or n in names:
+            (d / n).unlink()
+            out.append(n)
+    if out:
+        _fsync_dir(d)
+    return out
+
+
+def box_remove_now(platform: Platform, project: str, target: str, names) -> list[str]:
+    """Remove live box values at once (the operator, when box_env is off), each retired first
+    so logs are still redacted against it; staged edits of those names go too."""
+    live, d = box_dir(platform, project, target), box_staged_dir(platform, project, target)
+    out = []
+    for n in names:
+        p = live / n
+        if _box_name(n) and p.is_file() and not p.is_symlink():
+            retire(p, live, n)
+            p.unlink()
+            out.append(n)
+        if _box_name(n) and (d / n).is_file():
+            (d / n).unlink()
+    _fsync_dir(live)
+    return out
+
+
+def box_list(platform: Platform, project: str, target: str) -> list[tuple[str, str, float]]:
+    """(name, state, mtime): state "live", "live, new value staged", "live, removal staged" or
+    "new, staged". No values."""
+    live, d = box_dir(platform, project, target), box_staged_dir(platform, project, target)
+    rows = {}
+    for n in box_live(platform, project, target):
+        rows[n] = ("live", (live / n).stat().st_mtime)
+    for n in box_staged(platform, project, target):
+        p = d / n
+        removal = os.lstat(p).st_size == 0
+        state = ("live, removal staged" if removal else "live, new value staged") \
+            if n in rows else "new, staged"
+        rows[n] = (state, p.stat().st_mtime)
+    return [(n, s, m) for n, (s, m) in sorted(rows.items())]
+
+
+def box_claim(platform: Platform, project: str, target: str, rid: str,
+              planned: dict[str, str]) -> None:
+    where = f"box env of {project}/{target}"
+    if any(fp is None for fp in planned.values()):
+        raise ConfigError(f"{where}: a planned edit has no fingerprint")
+    _claim(box_staged_dir(platform, project, target), rid, planned,
+           lambda c: os.lstat(c).st_size == 0 or _read_box(c, where), _box_fp)
+
+
+def box_promote(platform: Platform, project: str, target: str, rid: str,
+                applied: list[str]) -> None:
+    _promote(box_staged_dir(platform, project, target), box_dir(platform, project, target),
+             rid, applied)
+
+
+def _box_targets(platform: Platform, project: str) -> list[str]:
+    b = secret_dir(platform, project) / BOX
+    if not b.is_dir():
+        return []
+    return sorted(x.name for x in b.iterdir() if not x.name.startswith(".") and x.is_dir()
+                  and not x.is_symlink())
+
+
+def box_settle(platform: Platform, project: str, rid: str, keep: bool) -> list[str]:
+    """Settle the release's box journal (whichever target holds it). Returns reverted names."""
+    out = []
+    for tn in _box_targets(platform, project):
+        out += _settle_dir(box_staged_dir(platform, project, tn), box_dir(platform, project, tn),
+                           rid, keep)
+    return out
+
+
+def box_pending_journal(platform: Platform, project: str) -> set[str]:
+    out: set[str] = set()
+    for tn in _box_targets(platform, project):
+        out |= _pending(box_staged_dir(platform, project, tn))
     return out
 
 

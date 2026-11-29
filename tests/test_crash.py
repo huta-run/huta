@@ -608,3 +608,171 @@ class PhaseRecords(unittest.TestCase):
 
     def test_newer_version(self):
         self.run_with_phase(json.dumps({"v": 99, "rid": "x", "stage": "checks", "idle": "b"}))
+
+
+class BoxEnvApply(unittest.TestCase):
+    """Box env edits (docs/PLAN-box-env.md) go live with an approved release or not at all.
+    The approval's apply is modelled step by step as cmd_approve runs it (claim, the approval,
+    promote, the outcome, settle); the child dies after every file operation and every state
+    change, then recovery (what reconcile records, then settle_due) must leave exactly the old
+    store with the edits staged again, or, if the release went live, exactly the new store.
+    test_settle_crashes_too kills the settling as well."""
+
+    OLD = {"REPLACED": "old-replaced", "REMOVED": "old-removed", "KEPT": "old-kept"}
+    EDITS = {"REPLACED": "new-replaced", "ADDED": "new-added", "REMOVED": None}
+    NEW = {"REPLACED": "new-replaced", "ADDED": "new-added", "KEPT": "old-kept"}
+
+    def setup(self):
+        import dataclasses
+        import shutil
+        import tempfile
+        from contextlib import ExitStack
+        from pathlib import Path
+        from unittest import mock
+        from tests._util import IMAGE, SHA, etc_copy, load
+        from huta import cli, runtime as R
+        self.R, self.cli, self.mock = R, cli, mock
+        tmp = Path(tempfile.mkdtemp(prefix="huta-test-boxcrash-"))
+        etc = etc_copy()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.addCleanup(shutil.rmtree, etc, True)
+        platform, registry = load(etc)
+        self.platform = dataclasses.replace(platform, secrets_dir=tmp / "secrets",
+                                            state_dir=tmp / "state")
+        self.project = registry["hello"]
+        self.t = self.project.targets["prod"]
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(R, "_ROOT_UID", os.getuid()))
+        stack.enter_context(mock.patch.object(
+            R, "_root_dir", lambda d: d.mkdir(mode=0o700, exist_ok=True)))
+        stack.enter_context(mock.patch.object(S, "assert_root_dir", lambda _p: None))
+        stack.enter_context(mock.patch.object(cli, "say", lambda *_a, **_k: None))
+        R.secret_dir(self.platform, "hello").mkdir(parents=True, mode=0o700)
+        d = R._box_root_dirs(self.platform, "hello", "prod").parent
+        for n, v in self.OLD.items():
+            (d / n).write_text(v)
+            (d / n).chmod(0o600)
+        R.box_stage(self.platform, self.project, self.t, dict(self.EDITS))
+        self.planned = R.box_staged(self.platform, "hello", "prod")
+        st = S.Store(self.platform.state_dir)
+        self.rid = st.new_release(project="hello", target="prod", sha=SHA, image_id=IMAGE,
+                                  image_tag="huta/hello:test", app_toml="{}", plan={},
+                                  plan_hash="h", built_by="test")
+        st.db.close()
+
+    def approve(self, outcome):
+        R, st = self.R, S.Store(self.platform.state_dir)
+        R.box_claim(self.platform, "hello", "prod", self.rid, self.planned)
+        st.transition(self.rid, S.PLANNED, S.APPROVED)
+        try:
+            R.box_promote(self.platform, "hello", "prod", self.rid, [])
+        except Exception:  # noqa: BLE001 — as cmd_approve: a failure is an outcome
+            outcome = NA
+        st.set_state(self.rid, outcome)
+        self.cli._settle(self.platform, st, self.project, self.rid, outcome)
+
+    def recover(self):
+        st = S.Store(self.platform.state_dir)
+        r = st.release(self.rid)
+        if r["state"] in (S.APPROVED, S.RUNNING):      # reconcile: it never went live
+            st.set_state(self.rid, NA)
+        self.cli.settle_due(self.platform, st, self.project)
+
+    def run_child(self, fn, crash_after):
+        """fn() in a forked child that exits after its crash_after-th step; returns the steps
+        it took (all of them when crash_after is None)."""
+        count = self.platform.state_dir.parent / "steps"
+        count.unlink(missing_ok=True)
+        pid = os.fork()
+        if pid == 0:
+            n = [0]
+            real = {k: getattr(os, k) for k in ("rename", "replace", "link", "unlink")}
+            real_open, real_tr, real_set = os.open, S.Store.transition, S.Store.set_state
+
+            def step():
+                n[0] += 1
+                if crash_after is not None and n[0] >= crash_after:
+                    os._exit(CRASH_EXIT)
+
+            def wrap(f):
+                def g(*a, **k):
+                    out = f(*a, **k)
+                    step()
+                    return out
+                return g
+            for k, f in real.items():
+                setattr(os, k, wrap(f))
+            os.open = lambda p, flags, *a, **k: (
+                wrap(real_open) if flags & os.O_CREAT and "steps" not in str(p)
+                and ".db" not in str(p) else real_open)(p, flags, *a, **k)
+            S.Store.transition = wrap(real_tr)
+            S.Store.set_state = wrap(real_set)
+            code = 0
+            try:
+                fn()
+            except BaseException:  # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+                code = 1
+            real_open_ = real_open(str(count), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.write(real_open_, str(n[0]).encode())
+            os.close(real_open_)
+            os._exit(code)
+        _, status = os.waitpid(pid, 0)
+        code = os.waitstatus_to_exitcode(status)
+        self.assertIn(code, (0, CRASH_EXIT))
+        return int(count.read_text()) if code == 0 else None
+
+    def check(self, outcome_live):
+        R = self.R
+        self.assertEqual(R.box_pending_journal(self.platform, "hello"), set(), "journal left")
+        env = R.box_env(self.platform, self.project, self.t)
+        st = S.Store(self.platform.state_dir)
+        state = st.release(self.rid)["state"]
+        st.db.close()
+        if state == LIVE:
+            self.assertTrue(outcome_live)
+            self.assertEqual(env, self.NEW)
+            self.assertEqual(R.box_staged(self.platform, "hello", "prod"), {})
+        else:
+            self.assertEqual(env, self.OLD)
+            self.assertEqual(R.box_edits(self.platform, self.project, self.t), self.EDITS)
+
+    def steps(self, outcome):
+        self.setup()
+        n = self.run_child(lambda: self.approve(outcome), None)
+        self.check(outcome == LIVE)
+        self.doCleanups()
+        return n
+
+    def test_crash_after_every_step(self):
+        for outcome in (LIVE, NA):
+            n = self.steps(outcome)
+            self.assertGreater(n, 5)
+            for k, _ in shard(range(n)):
+                with self.subTest(outcome=outcome, k=k):
+                    self.setup()
+                    self.run_child(lambda: self.approve(outcome), k)
+                    self.recover()
+                    self.check(outcome == LIVE)
+                    self.recover()                       # a second recovery changes nothing
+                    self.check(outcome == LIVE)
+                    self.doCleanups()
+
+    def test_settle_crashes_too(self):
+        for outcome in (LIVE, NA):
+            n = self.steps(outcome)
+            for k, _ in shard(range(n)):
+                self.setup()
+                self.run_child(lambda: self.approve(outcome), k)
+                m = self.run_child(self.recover, None)
+                self.doCleanups()
+                for j in range(1, (m or 0) + 1):
+                    with self.subTest(outcome=outcome, k=k, j=j):
+                        self.setup()
+                        self.run_child(lambda: self.approve(outcome), k)
+                        self.run_child(self.recover, j)
+                        self.recover()
+                        self.check(outcome == LIVE)
+                        self.doCleanups()

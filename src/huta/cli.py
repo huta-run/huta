@@ -353,6 +353,9 @@ def plan_release(platform, project, st, t, sha, image_id, tag, gh, note="", imag
     for name in secret_names(t):
         if name not in staged:
             R.secret_value(platform, project.name, name)     # refuses a missing secret now
+    # Edits the project's boxes staged for this target's own env go live with this plan if it
+    # is approved (docs/PLAN-box-env.md); checked with what is live, so it can't then refuse.
+    box_edits = R.box_edits(platform, project, t)
     unknown = sorted(set(t.job_secrets) - {j["name"] for j in app.get("jobs", [])})
     eff = recipe.effective(platform, project, t, app)
     changes = []
@@ -429,6 +432,8 @@ def plan_release(platform, project, st, t, sha, image_id, tag, gh, note="", imag
                            "it goes live with this release"
                            + (f" and also reaches {', '.join(others)} (their jobs at the next run, "
                               "their slots at the next release or restart)" if others else ""))
+    if box_edits:
+        changes.append(_box_line(platform, project, t, box_edits))
     if unknown:   # harmless (nothing receives them), but worth seeing
         changes.append(f"job_secrets for jobs this release doesn't have: {', '.join(unknown)}")
     # The repo names its jobs, so it decides which code a job's secrets reach: a secret-bearing
@@ -472,6 +477,11 @@ def plan_release(platform, project, st, t, sha, image_id, tag, gh, note="", imag
         "staged_secrets": staged,     # {name: fingerprint}: approval applies exactly these
         "secret_versions": R.live_versions(platform, project.name, secret_names(t)
                                            + _monitor_secrets(platform, project, t, app)),
+        # Box env (docs/PLAN-box-env.md): the staged edits approval applies, exactly these, and
+        # the live store they apply to. Only when there is one, so other plans stay as they were.
+        **({"box_staged": R.box_staged(platform, project.name, t.name)} if box_edits else {}),
+        **({"box_versions": bv} if (bv := R.box_live(platform, project.name, t.name)) or box_edits
+           else {}),
     }
     if t.data:
         from .data import last_backup_text
@@ -628,6 +638,26 @@ def notify(platform, text: str) -> None:
         pass
 
 
+BOX_LINE_MAX = 600    # characters of names in a plan's box env line (Telegram's limit is 4096)
+
+
+def _box_line(platform, project, t, edits: dict) -> str:
+    """🔑 box env: +NEW ~CHANGED −REMOVED, names only, never values; cut with a count."""
+    live = R.box_live(platform, project.name, t.name)
+    parts = [("−" if v is None else "~" if n in live else "+") + n for n, v in sorted(edits.items())]
+    text, shown = "", 0
+    for p in parts:
+        if len(text) + len(p) + 1 > BOX_LINE_MAX:
+            break
+        text, shown = f"{text} {p}".strip(), shown + 1
+    if shown < len(parts):
+        text += f" (and {len(parts) - shown} more: huta env list {project.name} {t.name})"
+    d = R.box_staged_dir(platform, project.name, t.name)
+    when = max((d / n).stat().st_mtime for n in edits)
+    return (f"🔑 box env of {t.name}: {text}, staged {time.strftime('%m-%d %H:%M', time.localtime(when))}"
+            "; it goes live with this release (the public component only)")
+
+
 def submit_release(platform, project, st, t, sha, image_id, tag, images=None) -> str:
     """Shared by `huta submit` and the pull/push intake: gates, reconcile, plan."""
     gh = GitHub(platform)
@@ -647,17 +677,26 @@ _REVERT = {S.NOTHING_ACTIVATED, S.ROLLED_BACK, S.REJECTED, S.SUPERSEDED, S.PLANN
 def _settle(platform, st, project, rid: str, outcome: str) -> None:
     keep = outcome in _KEEP
     back = R.settle_secrets(platform, project.name, rid, keep)
-    r = st.release(rid)
+    box_back = R.box_settle(platform, project.name, rid, keep)
+    try:
+        r, ev = st.release(rid), rid
+    except KeyError:
+        r, ev = {"target": None}, None          # no such release: never went live
+    if box_back:
+        st.event("env", f"the release ended {outcome}: box env {', '.join(box_back)} back as it "
+                 "was; the edits are staged again", ev, project.name, r["target"])
+        say(f"box env: {', '.join(box_back)} back as it was (the edits are staged again)")
     if back:
         st.event("secret", f"the release ended {outcome}: the old values of {', '.join(back)} are "
-                 "live again; the new ones are staged again", rid, project.name, r["target"])
+                 "live again; the new ones are staged again", ev, project.name, r["target"])
         say(f"secrets: {', '.join(back)} back to their old values (the new ones are staged again)")
 
 
 def _due(st, platform, project) -> list[tuple[str, str]]:
     """The journal's releases that have an outcome, with it: what settle_journal finishes."""
     out = []
-    for rid in sorted(R.pending_journal(platform, project.name)):
+    for rid in sorted(R.pending_journal(platform, project.name)
+                      | R.box_pending_journal(platform, project.name)):
         try:
             state = st.release(rid)["state"]
         except KeyError:
@@ -966,22 +1005,41 @@ def cmd_approve(a):
                 platform, project.name, plan["secret_versions"]) != plan["secret_versions"]:
             supersede("a secret changed since planning",
                       "a secret's live value changed since this plan was made; submit again")
+        # The box env as planned (docs/PLAN-box-env.md): the same live values; the planned
+        # edits are claimed below by fingerprint. An edit staged after planning just waits for
+        # the next release, as a box's secret value does.
+        box_staged = plan.get("box_staged") or {}
+        if R.box_live(platform, project.name, t.name) != plan.get("box_versions", {}):
+            supersede("the box env changed since planning",
+                      "the box env changed since this plan was made; submit again")
         cert = current_cert(platform, t)
-        if staged:
-            # Claim the planned files before the approval is recorded: a value sent after
-            # planning supersedes the plan instead of using up the approval (grok secrets #7).
+        if box_staged:
             try:
-                R.claim_staged(platform, project.name, a.release, staged)
+                R.box_claim(platform, project.name, t.name, a.release, box_staged)
             except ConfigError:
-                supersede("a staged secret changed since planning",
-                          "a secret value staged by a box changed since this plan was made; "
-                          "submit again")
+                supersede("a staged box env edit changed since planning",
+                          "a box env edit changed since this plan was made; submit again")
         who = os.environ.get("SUDO_USER", "") if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}",
                                                               os.environ.get("SUDO_USER", "")) else ""
         via = ("with the Telegram button" if a.via == "telegram"
                else "with ↩️ in Telegram" if a.via == "rollback-button"
                else f"on the host by {who}" if who else "on the host (as root)")
-        st.transition(a.release, S.PLANNED, S.APPROVED, f"approved {via}")
+        try:
+            if staged:
+                # Claim the planned files before the approval is recorded: a value sent after
+                # planning supersedes the plan instead of using up the approval (grok secrets #7).
+                try:
+                    R.claim_staged(platform, project.name, a.release, staged)
+                except ConfigError:
+                    supersede("a staged secret changed since planning",
+                              "a secret value staged by a box changed since this plan was made; "
+                              "submit again")
+            st.transition(a.release, S.PLANNED, S.APPROVED, f"approved {via}")
+        except BaseException:
+            # Not approved: every claim goes back now, not at some later settle.
+            R.box_settle(platform, project.name, a.release, keep=False)
+            R.settle_secrets(platform, project.name, a.release, keep=False)
+            raise
         retire_buttons(platform, st, a.release)
         tell(platform, st, a.release)
         applied: list[str] = []
@@ -993,6 +1051,13 @@ def cmd_approve(a):
                          a.release, project.name, t.name)
                 R.promote_claimed(platform, project.name, a.release, applied)
                 st.event("secret", f"now live: {', '.join(applied)}", a.release, project.name, t.name)
+            if box_staged:
+                box_applied: list[str] = []
+                st.event("env", f"applying box env edits: {', '.join(sorted(box_staged))}",
+                         a.release, project.name, t.name)
+                R.box_promote(platform, project.name, t.name, a.release, box_applied)
+                st.event("env", f"box env now live: {', '.join(box_applied)}", a.release,
+                         project.name, t.name)
             outcome = recipe.run(platform, st, project, t, a.release, cert, Cloudflare.ip_ranges(), say)
         except Exception as e:  # noqa: BLE001 — every failure must end in a recorded outcome
             state = st.release(a.release)["state"]
@@ -1001,7 +1066,7 @@ def cmd_approve(a):
             say(f"error: {type(e).__name__}: {e}")
             if outcome == S.NEEDS_HUMAN:
                 say("run `huta reconcile` to repair state from what the vhost routes to")
-        if staged:
+        if staged or box_staged:
             # Values go live with the release or not at all (grok secrets #1, #2).
             _settle(platform, st, project, a.release, outcome)
         if t.watch:
@@ -1762,6 +1827,54 @@ def cmd_secret(a):
         return _cmd_secret(a, platform, project, st)
 
 
+def cmd_env(a):
+    """huta env list|rm|discard <project> <target> [NAME…]: a target's box env on the host
+    (docs/PLAN-box-env.md). rm stages a removal like a box's edit (it goes with the next
+    approved release); discard drops staged edits; no command shows a value."""
+    platform, project, st = ctx(a.project)
+    t = target_of(project, a.target)
+    if a.action == "list":
+        rows = R.box_list(platform, project.name, t.name)
+        if not R.box_enabled(t):
+            say(f"box env is off for {project.name}/{t.name}")
+        for n, state, when in rows:
+            say(f"{n:<32} {state}, {time.strftime('%m-%d %H:%M', time.localtime(when))}")
+        if not rows:
+            say("(no box env)")
+        return 0
+    with st.lock(project.name, R.SECRETS_LOCK, wait=300):
+        if a.action == "rm":
+            if not a.names:
+                raise ConfigError("env rm <project> <target> NAME…")
+            live = R.box_live(platform, project.name, t.name)
+            missing = [n for n in a.names if n not in live]
+            if missing:
+                raise ConfigError(f"not in the box env of {t.name}: {', '.join(missing)}")
+            if not R.box_enabled(t):
+                # box_env is off and values are left: plans and starts refuse until the store
+                # is empty, so the operator removes them at once (like `huta secret rm`).
+                gone = R.box_remove_now(platform, project.name, t.name, a.names)
+                st.event("env", f"box env {', '.join(gone)} removed on the host (box_env is off)",
+                         None, project.name, t.name)
+                say(f"removed: {', '.join(gone)}")
+                return 0
+            changed = R.box_stage(platform, project, t, {n: None for n in a.names})
+            if changed:
+                st.event("env-staged", f"removal of {', '.join(changed)} staged on the host",
+                         None, project.name, t.name)
+            say(f"removal staged: {', '.join(a.names)}; it goes with the next release of "
+                f"{t.name} the owner approves")
+            return 0
+        if a.action == "discard":
+            out = R.box_discard(platform, project.name, t.name, a.names or None)
+            if out:
+                st.event("env-discarded", f"staged edits of {', '.join(out)} discarded on the host",
+                         None, project.name, t.name)
+            say(f"discarded: {', '.join(out)}" if out else "nothing staged")
+            return 0
+    raise ConfigError("env list|rm|discard <project> <target> [NAME…]")
+
+
 PLATFORM_SECRETS = ("BUGSINK_TOKEN", "HEALTHCHECKS_API_KEY", "MATOMO_TOKEN", "GITHUB_TOKEN",
                     "CLOUDFLARE_API_TOKEN")
 
@@ -2275,6 +2388,9 @@ def main(argv=None) -> int:
     s = sub.add_parser("secret"); s.add_argument("action", choices=["list", "set", "import", "rm", "discard"])
     s.add_argument("project"); s.add_argument("names", nargs="*")
     s.add_argument("--from", dest="file"); s.set_defaults(f=cmd_secret)
+    s = sub.add_parser("env"); s.add_argument("action", choices=["list", "rm", "discard"])
+    s.add_argument("project"); s.add_argument("target"); s.add_argument("names", nargs="*")
+    s.set_defaults(f=cmd_env)
     s = sub.add_parser("watch"); s.add_argument("release"); s.add_argument("--ack", action="store_true")
     s.set_defaults(f=cmd_watch)
     s = sub.add_parser("snapshot")

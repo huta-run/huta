@@ -1,6 +1,6 @@
 # Plan: box env (`huta env`)
 
-Status: B0 and B1 **built**; B2–B4 **planned**. Reviewed by codex, grok and agy (2026-11-29); their findings
+Status: B0–B2 **built**; B3–B4 **planned**. Reviewed by codex, grok and agy (2026-11-29); their findings
 are folded in below.
 
 ## Goal
@@ -128,14 +128,20 @@ non-empty). Tests: every refused name source, canaries, public-only injection, n
 migrate, diag, sanitize or other components, global redaction ignores box values, goldens
 byte-identical.
 
-**B2. Plan, approve, settle, crash.**
-`cli.py` (`plan_release` lines and generation, `cmd_approve` claim/promote and supersede,
-`settle_journal` per target), `notify.py` (line budget). Host-side `huta env list|rm|discard` for
-the operator. Tests: `test_plans.py`, `test_several.py`, supersede on every kind of edit;
-`tests/fakehost.py` gains real secret storage and the approve wrapper; `tests/test_crash.py`
-crashes after each claim, each `.prev`, each promote, the outcome and each settle step, for add,
-replace, remove and mixed batches, with live, nothing-activated, rolled-back and needs-human
-outcomes, and crashes reconcile itself too. Assert no unresolved journal, newer edits kept.
+**B2. Plan, approve, settle, crash. Built.**
+`runtime.py` (the journal functions take directories, so operator secrets and each target's box
+store share them; removals as empty staged files; `box_stage/edits/discard/list/claim/promote/
+settle`), `cli.py` (`plan_release` line and `box_staged`/`box_versions`, `cmd_approve` claim,
+promote and supersede on a changed live store, `_settle` and `settle_due` over every target's
+journal, host `huta env list|rm|discard`), `watch.one_tap_clean` (never with box edits). The
+line budget lives in the plan line itself (600 characters with a count), not in `notify.py`.
+Tests: `tests/test_box_env.py` (staging, idempotence, batch refusal, caps, discard, the plan
+line, keep/revert/newer-edit/changed-claim, the real `plan_release` then a fake-host release
+that starts with the values) and `tests/test_crash.py` `BoxEnvApply`: the apply modelled step
+by step as `cmd_approve` runs it (claim, approval, promote, outcome, settle), killed after every
+file operation and state change, for a mixed batch (replace, add, remove) with `live` and
+`nothing-activated`, and with the settling killed too. Not done: a crash test through the real
+`cmd_approve` (its gates and Telegram calls aren't in the fake host).
 
 **B3. Box ops and client.**
 `proto.py` (op `env`, its schema and cap), `cli.py` (handler, `apply` planning of live images),

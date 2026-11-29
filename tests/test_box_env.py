@@ -282,5 +282,219 @@ class Redaction(Base):
         self.assertNotIn(VALUE.encode(), out)
 
 
+class Staging(Base):
+    """Milestone B2: staging, discard, list, and the plan line."""
+
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(mock.patch.object(
+            R, "_root_dir", lambda d: d.mkdir(mode=0o700, exist_ok=True)))
+        self.p = self.reg["hello"]
+        self.t = self.p.targets["prod"]
+
+    def stage(self, edits):
+        return R.box_stage(self.platform, self.p, self.t, edits)
+
+    def edits(self):
+        return R.box_edits(self.platform, self.p, self.t)
+
+    def test_set_and_remove(self):
+        self.put("hello", "prod", "OLD")
+        self.assertEqual(sorted(self.stage({"NEW": "v1", "OLD": None})), ["NEW", "OLD"])
+        self.assertEqual(self.edits(), {"NEW": "v1", "OLD": None})
+        self.assertEqual(self.env(), {"OLD": VALUE})          # nothing live changed
+        rows = {n: s for n, s, _ in R.box_list(self.platform, "hello", "prod")}
+        self.assertEqual(rows, {"NEW": "new, staged", "OLD": "live, removal staged"})
+
+    def test_the_same_edit_again_changes_nothing(self):
+        self.put("hello", "prod", "OLD")
+        self.stage({"NEW": "v1"})
+        self.assertEqual(self.stage({"NEW": "v1"}), [])
+        self.assertEqual(self.stage({"OLD": VALUE}), [])      # already the live value
+        self.assertEqual(self.stage({"NEW": "v2"}), ["NEW"])
+        self.assertEqual(self.edits(), {"NEW": "v2"})
+
+    def test_a_bad_edit_refuses_the_whole_batch(self):
+        for bad in ({"OK": "v", "PATH": "x"}, {"OK": "v", "BAD": "a\nb"},
+                    {"OK": "v", "MISSING": None}):
+            with self.assertRaises(ConfigError, msg=repr(bad)):
+                self.stage(bad)
+            self.assertEqual(self.edits(), {})
+
+    def test_caps_count_what_is_staged(self):
+        self.stage({f"V{i}": "x" for i in range(R.BOX_MAX_NAMES)})
+        with self.assertRaisesRegex(ConfigError, "at most"):
+            self.stage({"ONE_MORE": "x"})
+
+    def test_off(self):
+        f = self.etc / "projects.d" / "hello.toml"
+        f.write_text(f.read_text().replace('slots = [19100, 19101]\n',
+                                           'slots = [19100, 19101]\nbox_env = false\n'))
+        self.load()
+        p = self.reg["hello"]
+        with self.assertRaisesRegex(ConfigError, "off"):
+            R.box_stage(self.platform, p, p.targets["prod"], {"V": "x"})
+
+    def test_a_batch_cut_by_a_crash_can_be_sent_again(self):
+        for i in range(R.BOX_MAX_NAMES):
+            self.put("hello", "prod", f"V{i:02d}", "x")
+        batch = {"A_NEW": "v", "V00": None}            # 64 names after it, as before
+        d = R._box_root_dirs(self.platform, "hello", "prod")
+        (d / "A_NEW").write_text("v")                  # only the addition got written
+        (d / "A_NEW").chmod(0o600)
+        with self.assertRaisesRegex(ConfigError, "at most"):
+            self.edits()                               # a plan refuses the half batch…
+        self.stage(batch)                              # …and sending it again completes it
+        self.assertEqual(self.edits(), batch)
+
+    def test_removals_are_written_first(self):
+        self.put("hello", "prod", "Z_OLD")
+        written = []
+        real = os.replace
+        with mock.patch.object(R.os, "replace", lambda a, b: (written.append(Path(b).name),
+                                                              real(a, b))):
+            self.stage({"A_NEW": "v", "Z_OLD": None})
+        self.assertEqual(written, ["Z_OLD", "A_NEW"])
+
+    def test_discard(self):
+        self.stage({"A": "1", "B": "2"})
+        self.assertEqual(R.box_discard(self.platform, "hello", "prod", ["A"]), ["A"])
+        self.assertEqual(self.edits(), {"B": "2"})
+        self.assertEqual(R.box_discard(self.platform, "hello", "prod"), ["B"])
+        self.assertEqual(self.edits(), {})
+
+    def test_remove_now(self):
+        self.put("hello", "prod", "OLD")
+        self.assertEqual(R.box_remove_now(self.platform, "hello", "prod", ["OLD", "NONE"]),
+                         ["OLD"])
+        self.assertEqual(self.env(), {})
+        retired = list((R.box_dir(self.platform, "hello", "prod").parent / cfg.RETIRED).iterdir())
+        self.assertEqual(len(retired), 1)
+        self.assertTrue(retired[0].name.startswith("prod.OLD."))
+
+    def test_plan_line_names_only(self):
+        from huta import cli
+        self.put("hello", "prod", "OLD")
+        self.put("hello", "prod", "KEEP")
+        self.stage({"NEW": "secret-new-value", "OLD": None, "KEEP": "changed-value"})
+        line = cli._box_line(self.platform, self.p, self.t, self.edits())
+        self.assertIn("~KEEP +NEW −OLD", line)
+        self.assertNotIn("secret-new-value", line)
+        self.assertNotIn("changed-value", line)
+
+    def test_plan_line_is_cut(self):
+        from huta import cli
+        self.stage({f"A_LONG_VARIABLE_NAME_{i:02d}": "x" for i in range(60)})
+        line = cli._box_line(self.platform, self.p, self.t, self.edits())
+        self.assertIn("more: huta env list hello prod", line)
+        self.assertLess(len(line), cli.BOX_LINE_MAX + 200)
+
+
+class Apply(Base):
+    """The journal for box edits: claim, promote, settle by outcome."""
+
+    def setUp(self):
+        super().setUp()
+        self.stack.enter_context(mock.patch.object(
+            R, "_root_dir", lambda d: d.mkdir(mode=0o700, exist_ok=True)))
+        self.p = self.reg["hello"]
+        self.t = self.p.targets["prod"]
+        self.put("hello", "prod", "REPLACED", "old-replaced")
+        self.put("hello", "prod", "REMOVED", "old-removed")
+        self.put("hello", "prod", "KEPT", "old-kept")
+        R.box_stage(self.platform, self.p, self.t,
+                    {"REPLACED": "new-replaced", "ADDED": "new-added", "REMOVED": None})
+        self.planned = R.box_staged(self.platform, "hello", "prod")
+        self.rid = "0123abcd"
+
+    def apply(self):
+        R.box_claim(self.platform, "hello", "prod", self.rid, self.planned)
+        applied = []
+        R.box_promote(self.platform, "hello", "prod", self.rid, applied)
+        return applied
+
+    def test_keep(self):
+        self.assertEqual(sorted(self.apply()), ["ADDED", "REMOVED", "REPLACED"])
+        self.assertEqual(self.env(), {"ADDED": "new-added", "KEPT": "old-kept",
+                                      "REPLACED": "new-replaced"})
+        R.box_settle(self.platform, "hello", self.rid, keep=True)
+        self.assertEqual(R.box_pending_journal(self.platform, "hello"), set())
+        self.assertEqual(R.box_staged(self.platform, "hello", "prod"), {})
+        self.assertEqual(self.env(), {"ADDED": "new-added", "KEPT": "old-kept",
+                                      "REPLACED": "new-replaced"})
+
+    def test_revert(self):
+        self.apply()
+        back = R.box_settle(self.platform, "hello", self.rid, keep=False)
+        self.assertEqual(sorted(back), ["ADDED", "REMOVED", "REPLACED"])
+        self.assertEqual(self.env(), {"KEPT": "old-kept", "REMOVED": "old-removed",
+                                      "REPLACED": "old-replaced"})
+        self.assertEqual(R.box_edits(self.platform, self.p, self.t),
+                         {"ADDED": "new-added", "REMOVED": None, "REPLACED": "new-replaced"})
+        self.assertEqual(R.box_pending_journal(self.platform, "hello"), set())
+
+    def test_a_newer_edit_survives_a_revert(self):
+        self.apply()
+        R.box_stage(self.platform, self.p, self.t, {"ADDED": "newer"})
+        R.box_settle(self.platform, "hello", self.rid, keep=False)
+        self.assertEqual(R.box_edits(self.platform, self.p, self.t)["ADDED"], "newer")
+
+    def test_a_changed_edit_refuses_the_claim(self):
+        R.box_stage(self.platform, self.p, self.t, {"ADDED": "sent-after-planning"})
+        with self.assertRaisesRegex(ConfigError, "changed since planning"):
+            R.box_claim(self.platform, "hello", "prod", self.rid, self.planned)
+        self.assertEqual(R.box_pending_journal(self.platform, "hello"), set())
+        self.assertEqual(R.box_edits(self.platform, self.p, self.t)["ADDED"], "sent-after-planning")
+
+
+
+class PlanAndRelease(unittest.TestCase):
+    """The real plan_release with staged edits, then the apply and a fake-host release: the
+    plan lists names only, and the new slot starts with the values."""
+
+    def test_plan_then_release(self):
+        import json
+        from tests.fakehost import FakeHost
+        from huta import cli, store as S
+        root = Path(__file__).resolve().parents[1]
+        host = FakeHost()
+        try:
+            project, t = host.registry["hello"], host.registry["hello"].targets["prod"]
+            with mock.patch.object(R, "_ROOT_UID", os.getuid()), \
+                    mock.patch.object(R, "_root_dir",
+                                      lambda d: d.mkdir(mode=0o700, parents=True, exist_ok=True)):
+                R.secret_dir(host.platform, "hello").mkdir(parents=True, exist_ok=True, mode=0o700)
+                R.box_stage(host.platform, project, t, {"PAGE_PASSWORD": "pw-0123456789"})
+                image = host.add_image("hello", SHA)
+                gh = mock.Mock()
+                gh.read_file.return_value = (root / "examples/hello/deploy/app.toml").read_text()
+                st = host.store()
+                try:
+                    with mock.patch.object(recipe, "check_image_map", lambda *a, **k: None), \
+                            mock.patch.object(cli.S, "assert_root_dir", lambda _p: None, create=True):
+                        rid = cli.plan_release(host.platform, project, st, t, SHA, image,
+                                               "huta-build/hello:x", gh)
+                    plan = json.loads(st.release(rid)["plan"])
+                    self.assertEqual(plan["class"], "infra")
+                    line = [c for c in plan["changes"] if c.startswith("🔑 box env")]
+                    self.assertEqual(len(line), 1, plan["changes"])
+                    self.assertIn("+PAGE_PASSWORD", line[0])
+                    self.assertNotIn("pw-0123456789", json.dumps(plan))
+                    self.assertEqual(set(plan["box_staged"]), {"PAGE_PASSWORD"})
+                    self.assertEqual(plan["box_versions"], {})
+                    # What cmd_approve does: claim, approve, promote; then the release runs.
+                    R.box_claim(host.platform, "hello", "prod", rid, plan["box_staged"])
+                    st.transition(rid, S.PLANNED, S.APPROVED)
+                    R.box_promote(host.platform, "hello", "prod", rid, [])
+                finally:
+                    st.db.close()
+                self.assertEqual(host.release(project, t, rid), S.LIVE)
+                compose = json.loads(recipe.compose_file(host.platform, t).read_text())
+                for svc in compose["services"].values():
+                    self.assertEqual(svc["environment"]["PAGE_PASSWORD"], "pw-0123456789")
+        finally:
+            host.close()
+
+
 if __name__ == "__main__":
     unittest.main()

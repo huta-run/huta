@@ -641,6 +641,8 @@ huta revoke <box>                        push: remove a box
 huta client-bundle                       the client as a .tar.gz on stdout
 huta secret list|set|import|rm|discard <project> [NAME…] [--from <env file>]   set/import drop a staged value
 huta secret list|set|rm _platform [NAME]   the host's own tokens (never given to a container)
+huta env list|rm|discard <project> <target> [NAME…]   a target's box env: rm is staged (applied by the next
+                                          approved release; at once with box_env = false), discard drops staged edits
 huta monitor status|ensure <project> <target>   what is wired up (and the last probe) / make what is missing
 huta monitor tick                        probe public health, watch windows, ping checks (huta-monitor.timer)
 huta watch <release>                     the release's watch window and why
@@ -895,8 +897,9 @@ it again.
   events. Planned: values a box sends for names of its own (`docs/PLAN-box-env.md`) never enter
   the global redactor.
 
-**Box env** (`docs/PLAN-box-env.md`; the store, its rules, recipients and redaction are built,
-the box's `huta env` commands and their approval are *planned*). A target's own env, set by the
+**Box env** (`docs/PLAN-box-env.md`; the store, its rules, recipients, redaction, staging,
+approval and the host's `huta env list|rm|discard` are built; the box's `huta env` commands are
+*planned*). A target's own env, set by the
 project's boxes: `secrets/<p>/.box/<target>/<NAME>` (registry `box_env`, default `true`; never
 for a gateway). A separate store, so a box value never aliases, shadows or falls back to an
 operator secret.
@@ -923,6 +926,31 @@ operator secret.
   to `.box/.retired/<target>.<NAME>.<time>.<rand>` in the last 30 days) redacts the target's
   own output: its slots' logs and its jobs' output (stored and the journal copy) at ingest and
   when read, `huta crashes`, diag output and its snapshots.
+- **Edits** wait in `.box/<target>/.staged/<NAME>`: a value, or an empty file for a removal
+  (values are never empty). `runtime.box_stage` checks a whole batch (names, values, the caps
+  of what would result with everything already staged) before writing any of it; the same edit
+  again changes nothing. Removals are written first, and staging checks the caps on what the
+  batch would leave, so a crash mid-batch leaves part of it staged (nothing applies without a
+  plan that lists it) and sending the batch again completes it.
+- **Plan:** `plan_release` checks the staged edits with what is live (`runtime.box_edits`, so
+  an approved batch can't then refuse to start), lists `🔑 box env of <target>: +NEW ~CHANGED
+  −REMOVED, staged <time>` (names only, cut at 600 characters with a count; the plan is
+  `infra`, never one-tap clean), and stores `box_staged` {name: inode:mtime_ns:size} and
+  `box_versions` (the live store), only when there is a store or an edit.
+- **Approve** supersedes when the live store differs from `box_versions`. An edit staged after
+  planning just waits for the next release. Before the approval is recorded it claims the
+  planned edits by fingerprint (`.claim-<rid>-<NAME>` in the target's staged directory; a
+  mismatch puts every claim back and supersedes); after it, each goes live with the old value
+  kept aside (`.prev-<rid>-<NAME>` hard link, or `.none-…`); a removal moves the live file to
+  `.prev-<rid>-<NAME>` in one rename, so the value is either live or kept, never lost. If
+  anything fails before the approval is recorded, every claim (box and operator) goes back at
+  once.
+- **Settle** by the release's outcome, the same rules and journal as operator secrets, per
+  target (`settle_journal` and `settle_due` walk every target's journal): `live`,
+  `needs-human` keep the edits and retire replaced and removed values; every other outcome puts
+  the old store back (a removed value returns, an added one goes) and stages the edits again
+  unless a newer one was sent meanwhile. `tests/test_crash.py` (`BoxEnvApply`) kills the apply
+  and the settling after every file operation and state change.
 
 **Client updates.** Every answer carries `"huta": "<host revision>"` (`/opt/huta/REVISION`). The
 client records its own in `~/.local/lib/huta-client/REVISION` (written by `install-client.sh`).
