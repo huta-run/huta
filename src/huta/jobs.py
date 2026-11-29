@@ -201,14 +201,13 @@ def run_job(platform: Platform, project: Project, t: Target, name: str, st, log)
         proc = subprocess.Popen(args, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", **env}, cwd="/",
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         # The job's output reaches the journal only through the redactor (code review #21).
-        from .cfg import redact
-        from .logs import JobLog
+        from .logs import JobLog, redact_target
         jlog = JobLog(platform, project, t, name, rel["id"], rel["sha"])
 
         def _relay(out=proc.stdout):
             for raw in iter(lambda: out.readline(65536), b""):
                 text = raw.decode(errors="replace").rstrip("\n")
-                print(redact(text), flush=True)
+                print(redact_target(text, jlog.w.own), flush=True)
                 jlog.line(text)          # its own gate: log_drop, redact, cut (huta logs --job)
             jlog.close()
 

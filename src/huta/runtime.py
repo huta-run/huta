@@ -44,8 +44,12 @@ def _root_dir(d: Path) -> None:
 
 def secret_set(platform: Platform, project: str, name: str, value: str) -> None:
     """Set a secret's live value (the operator, on the host). A value a box staged for the
-    same name is dropped: the operator's is newer."""
+    same name is dropped: the operator's is newer. A name a target's box env holds is refused:
+    the two stores never share a name (docs/PLAN-box-env.md)."""
     d = secret_dir(platform, project)
+    users = box_users(platform, project, name)
+    if users:
+        raise ConfigError(f"{name} is in the box env of {', '.join(users)}; remove it there first")
     _write_secret(d, name, value)
     staged_drop(platform, project, name)
 
@@ -317,6 +321,172 @@ def parse_env_file(text: str) -> dict[str, str]:
             v = v[1:-1]
         out[k] = v
     return out
+
+
+# ------------------------------------------------------------------ box env
+
+# A target's own env, set by the project's dev boxes and approved per batch with a release
+# (docs/PLAN-box-env.md): secrets/<p>/.box/<target>/<NAME>. A separate store, so a box value
+# never aliases, shadows or falls back to an operator secret; under a dot name, so the global
+# redactor (cfg.redact) and the snapshot needle scan of the project never read it: a box chose
+# these values, and as needles they could blank out text the owner must read. Only the target's
+# public component gets them; never jobs, [migrate], diag, sanitize or other components.
+BOX = ".box"
+BOX_MAX_NAMES = 64
+BOX_MAX_BYTES = 128 * 1024     # all values of a target together
+BOX_VALUE_MAX = 8192           # one line, like a box's value for an operator secret
+_BOX_VALUE_RE = re.compile(r"[^\x00-\x1f\x7f]{1,%d}" % BOX_VALUE_MAX)
+_ROOT_UID = 0                  # tests run as an ordinary user and set their own
+
+
+def _box_name(n: str) -> bool:
+    return bool(ENV_NAME_RE.fullmatch(n))    # fullmatch: "NAME\n" is not a name
+
+
+def _box_dir_ok(d: Path, where: str) -> bool:
+    """False when d doesn't exist; True for a real root-only directory; anything else (a
+    file, a symlink, other owners or modes) raises: a broken store is never read as empty."""
+    try:
+        st_ = os.lstat(d)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(st_.st_mode) or st_.st_uid != _ROOT_UID or st_.st_mode & 0o077:
+        raise ConfigError(f"{where}: {d} must be a root-owned directory with mode 0700")
+    return True
+
+
+def _read_box(p: Path, where: str) -> str:
+    """A box value exactly as stored: no strip (a password keeps its spaces; a newline is
+    refused by box_value_ok, not removed)."""
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        raise ConfigError(f"{where}: {p.name} is not a regular file ({type(e).__name__})") from None
+    try:
+        st_ = os.fstat(fd)
+        if not stat.S_ISREG(st_.st_mode) or st_.st_uid != _ROOT_UID or st_.st_mode & 0o077:
+            raise ConfigError(f"{where}: {p.name} must be a root-owned file with mode 0600")
+        raw = os.read(fd, BOX_VALUE_MAX * 4 + 1)
+    finally:
+        os.close(fd)
+    try:
+        return raw.decode()
+    except UnicodeDecodeError:
+        raise ConfigError(f"{where}: {p.name} is not UTF-8") from None
+
+
+def box_dir(platform: Platform, project: str, target: str) -> Path:
+    return secret_dir(platform, project) / BOX / target
+
+
+def box_users(platform: Platform, project: str, name: str) -> list[str]:
+    """The targets whose box env holds this name (live or staged)."""
+    b = secret_dir(platform, project) / BOX
+    if not b.is_dir() or not ENV_NAME_RE.match(name):
+        return []
+    return sorted(d.name for d in b.iterdir() if not d.name.startswith(".")
+                  and ((d / name).exists() or (d / STAGED / name).exists()))
+
+
+def box_enabled(t: Target) -> bool:
+    return t.box_env and t.kind != "gateway"
+
+
+def box_refusal(platform: Platform, project: Project, name: str) -> str | None:
+    """Why the project's boxes may not use this name for a target's env (None: they may).
+    Conflicts are refused, never settled by precedence: no name the registry, huta itself or
+    an operator secret file of the project already uses, and no canary."""
+    from .cfg import RESERVED_ENV, registry_names
+    from .monitor import MONITOR_VARS
+    if not _box_name(name):
+        return "not an allowed variable name (A-Z, 0-9, _; 64 at most)"
+    if name in RESERVED_ENV or name.startswith("HUTA_"):
+        return "reserved"
+    if name == "DATABASE_URL" or name in MONITOR_VARS:
+        return "huta sets it"
+    if name in registry_names(project.targets):
+        return "the host registry already uses it"
+    if any(name in x.snapshot.get("canaries", []) for x in project.targets.values()):
+        return "the host registry already uses it"     # a canary: never say which
+    if (secret_dir(platform, project.name) / name).exists():
+        return "the host already has a secret of that name"
+    return None
+
+
+def box_value_ok(value: str) -> bool:
+    return isinstance(value, str) and bool(_BOX_VALUE_RE.fullmatch(value))
+
+
+def box_env(platform: Platform, project: Project, t: Target,
+            with_values: bool = True) -> dict[str, str]:
+    """The target's live box env, name -> value (or the placeholder, for plans). A store that
+    breaks a rule now (the registry took a name since, box env was turned off, over a cap) is
+    refused with ConfigError, so a plan or a start fails closed instead of choosing. Values are
+    read without entering the redaction cache (box_needles redacts them where they belong)."""
+    where = f"box env of {project.name}/{t.name}"
+    d = box_dir(platform, project.name, t.name)
+    if not os.path.lexists(d.parent):
+        return {}                    # no box env in this project (the common case)
+    # Every directory from the project's down is checked, so no link can swap in another tree.
+    for x in (d.parent.parent, d.parent, d):
+        if not _box_dir_ok(x, where):
+            return {}
+    names = sorted(p.name for p in d.iterdir() if not p.name.startswith("."))
+    if not names:
+        return {}
+    if not box_enabled(t):
+        raise ConfigError(f"{where}: box_env is off for this target but {d} holds "
+                          f"{', '.join(names)}; remove them")
+    if len(names) > BOX_MAX_NAMES:
+        raise ConfigError(f"{where}: {len(names)} names, at most {BOX_MAX_NAMES}")
+    out, total = {}, 0
+    for n in names:
+        why = box_refusal(platform, project, n)
+        if why:
+            raise ConfigError(f"{where}: {n}: {why}; remove it from {d}")
+        v = _read_box(d / n, where)
+        if not box_value_ok(v):
+            raise ConfigError(f"{where}: {n}: one line of 1..{BOX_VALUE_MAX} characters, "
+                              "no control characters")
+        total += len(v.encode())
+        out[n] = v if with_values else SECRET_PLACEHOLDER
+    if total > BOX_MAX_BYTES:
+        raise ConfigError(f"{where}: {total} bytes of values, at most {BOX_MAX_BYTES}")
+    return out
+
+
+def box_needles(platform: Platform, project: str, target: str) -> list[str]:
+    """What redacts the target's own output (its slots' logs, its crashes, its snapshots): its
+    live box values and the ones retired in the last RETIRED_DAYS, with the forms cfg.needles
+    derives, longest first. Best effort: an unreadable file is skipped, never a reason for a
+    log line to be lost."""
+    from .cfg import MIN_NEEDLE, RETIRED, RETIRED_DAYS, needles
+    import time
+    base = secret_dir(platform, project) / BOX
+    files = []
+    d = base / target
+    if d.is_dir():
+        files += [p for p in d.iterdir() if not p.name.startswith(".")]
+    r = base / RETIRED
+    if r.is_dir():
+        for p in r.iterdir():
+            parts = p.name.split(".")
+            try:
+                fresh = time.time() - int(parts[2]) < RETIRED_DAYS * 86400
+            except (IndexError, ValueError):
+                continue
+            if parts[0] == target and fresh:
+                files.append(p)
+    out: set[str] = set()
+    for p in files:
+        try:
+            v = _read_box(p, "box needles")
+        except ConfigError:
+            continue
+        v = v.strip()
+        if len(v) >= MIN_NEEDLE:
+            out |= needles(v)
+    return sorted(out, key=len, reverse=True)
 
 
 # ------------------------------------------------------------------ environment

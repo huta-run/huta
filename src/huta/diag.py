@@ -137,8 +137,9 @@ def run(platform: Platform, st, project: Project, t: Target, name: str, who: str
         reader.join(10)
         took = time.monotonic() - t0
         lines, dropped = [], 0
+        own = R.box_needles(platform, project.name, t.name)
         for raw in buf.decode(errors="replace").splitlines():
-            g = L.gate(raw, project.log_drop)        # the log gate; nothing is stored
+            g = L.gate(raw, project.log_drop, own)   # the log gate; nothing is stored
             if g is None:
                 dropped += 1
             else:

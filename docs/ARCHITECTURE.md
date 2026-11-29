@@ -895,6 +895,35 @@ it again.
   events. Planned: values a box sends for names of its own (`docs/PLAN-box-env.md`) never enter
   the global redactor.
 
+**Box env** (`docs/PLAN-box-env.md`; the store, its rules, recipients and redaction are built,
+the box's `huta env` commands and their approval are *planned*). A target's own env, set by the
+project's boxes: `secrets/<p>/.box/<target>/<NAME>` (registry `box_env`, default `true`; never
+for a gateway). A separate store, so a box value never aliases, shadows or falls back to an
+operator secret.
+- **Names** (`runtime.box_refusal`): refused, never settled by precedence, when reserved
+  (`RESERVED_ENV`, `HUTA_*`), set by huta (`DATABASE_URL`, the monitoring variables), used by
+  the registry for any target of the project (`cfg.registry_names`), a canary, or the name of
+  an operator secret file of the project. The operator's `huta secret set` refuses a name a box
+  store holds.
+- **Values:** read exactly as stored (no strip: a password keeps its spaces), one line of
+  1..8192 characters, no control characters; at most 64 names and 128 KiB per target. Files
+  root 0600, opened with `O_NOFOLLOW`; `secrets/<p>`, `.box` and `.box/<target>` must each be a
+  real root-only directory (no link can swap in another project's tree).
+- **Fail closed** (`runtime.box_env`): a store that breaks a rule now (the registry took a name
+  since, `box_env = false` with values left, a cap, a link, a file where a directory belongs)
+  makes `compose_doc` raise, so plans and starts are refused with the name; a broken store is
+  never read as empty. One exception: an abort that brings the old slot back only logs it, so
+  the old slot still comes back (`_bring_back` starts its own stopped containers as they were).
+- **Recipients:** only the public component, put in first so nothing huta sets can be
+  overridden. Never jobs, `[migrate]`, diag, sanitize or other components (they build their
+  environment without the store). The plan's `effective` compose holds the names with the
+  placeholder, so a changed name set supersedes a pending plan; an empty store changes nothing.
+- **Redaction:** the store is under a dot name, so `cfg.redact` and the project's snapshot
+  needles never read it as global needles. `runtime.box_needles` (live values and those retired
+  to `.box/.retired/<target>.<NAME>.<time>.<rand>` in the last 30 days) redacts the target's
+  own output: its slots' logs and its jobs' output (stored and the journal copy) at ingest and
+  when read, `huta crashes`, diag output and its snapshots.
+
 **Client updates.** Every answer carries `"huta": "<host revision>"` (`/opt/huta/REVISION`). The
 client records its own in `~/.local/lib/huta-client/REVISION` (written by `install-client.sh`).
 After any command, if they differ, the client sends op `client` (both transports): the host

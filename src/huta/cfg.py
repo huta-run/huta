@@ -263,6 +263,8 @@ class Target:
     # Data snapshots for dev boxes (docs/PLAN-snapshot.md): {max, keep, per_day, scratch,
     # max_age, canaries}; empty: the target allows none.
     snapshot: dict = field(default_factory=dict)
+    # Whether the project's dev boxes may set this target's own env (docs/PLAN-box-env.md).
+    box_env: bool = True
 
     @property
     def egress_allow(self) -> list[str]:
@@ -819,6 +821,15 @@ RESERVED_ENV = {"PATH", "HOME", "USER", "HOSTNAME", "RELEASE_SHA", "NODE_USE_ENV
                 "LD_LIBRARY_PATH", "NODE_OPTIONS", "PYTHONPATH"}
 
 
+def registry_names(targets: dict) -> set[str]:
+    """Every variable name the registry hands to some target's code: env and secrets of the
+    targets, their jobs, [migrate], components and gateway headers."""
+    return {n for x in targets.values() for n in (
+        *x.secrets, *x.env, *x.migrate_secrets, *(n for v in x.job_secrets.values() for n in v),
+        *(n for c in x.components.values() for n in (*c.get("secrets", []), *c.get("env", {}))),
+        *([x.gateway["secret"]] if x.gateway and x.gateway.get("secret") else []))}
+
+
 def _env_name(n, where: str) -> str:
     if not isinstance(n, str) or not ENV_NAME_RE.match(n) or n in RESERVED_ENV \
             or n.startswith("HUTA_"):
@@ -1027,7 +1038,7 @@ def load_project(name: str, etc: Path = ETC) -> Project:
                             "upstreams", "data", "adopt", "access_log", "job_secrets", "logs",
                             "crashes", "kind", "edge", "health_timeout", "migrate_secrets",
                             "components", "worker_liveness", "postgres", "external",
-                            "migrate_online", "monitor", "matomo", "watch", "snapshot"}
+                            "migrate_online", "monitor", "matomo", "watch", "snapshot", "box_env"}
         if unknown:
             raise ConfigError(f"{tw}: unknown keys {sorted(unknown)}")
         env = t.get("env", {})
@@ -1110,16 +1121,14 @@ def load_project(name: str, etc: Path = ETC) -> Project:
             matomo=_matomo_id(t.get("matomo"), tw),
             watch=_watch_cfg(t.get("watch"), tw),
             snapshot=_snapshot_cfg(t.get("snapshot"), tw),
+            box_env=_bool(t.get("box_env", True), f"{tw} box_env"),
         )
         tgt = targets[tname]
         if tgt.snapshot and not (tgt.data or tgt.postgres):
             raise ConfigError(f"{tw}: snapshot needs data or postgres (a copy to start from)")
     # A canary is a tripwire: no target of the project may hand it to its code, and no box may
     # stage it (docs/PLAN-snapshot.md).
-    used = {n for x in targets.values() for n in (
-        *x.secrets, *x.env, *x.migrate_secrets, *(n for v in x.job_secrets.values() for n in v),
-        *(n for c in x.components.values() for n in (*c.get("secrets", []), *c.get("env", {}))),
-        *([x.gateway["secret"]] if x.gateway and x.gateway.get("secret") else []))}
+    used = registry_names(targets)
     for x in targets.values():
         clash = sorted(set(x.snapshot.get("canaries", [])) & used)
         if clash:

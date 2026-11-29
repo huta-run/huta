@@ -31,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import logs as L
+from . import runtime as R
 from .cfg import ConfigError, Platform, Project, Target, redact
 
 STREAM_MAX = 64 << 20      # bytes read from journalctl or a log file per answer
@@ -190,7 +191,7 @@ def _bugsink(platform: Platform, path: str, params: dict) -> dict:
 
 
 def crashes(platform: Platform, project: Project, pid: int | None, label: str, since=None,
-            limit: int = 20) -> dict:
+            limit: int = 20, target: str | None = None) -> dict:
     if not platform.crashes:
         raise ConfigError("this host has no [crashes] in huta.toml")
     if pid is None:
@@ -236,12 +237,13 @@ def crashes(platform: Platform, project: Project, pid: int | None, label: str, s
                 lines.append(f"  (newest event not readable: {type(e).__name__})")
         blocks.append(lines)
     out = []
+    own = R.box_needles(platform, project.name, target) if target else []
     for b in blocks:
         for x in b:
             low = x.lower()
             if any(d in low for d in project.log_drop):
                 continue
-            out.append(redact(x)[:L.LINE_MAX])
+            out.append(L.redact_target(x, own)[:L.LINE_MAX])
         out.append("")
     head = (f"{label} crashes: Bugsink issues last seen since {_minute(t0)} (UTC), newest first, "
             f"at most {limit}")

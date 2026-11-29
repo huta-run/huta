@@ -41,7 +41,8 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .cfg import ConfigError, Platform, Project, Target, redact
+from .cfg import REDACTED, ConfigError, Platform, Project, Target, redact
+from . import runtime as R
 
 SLOT_LOGGING = {"driver": "json-file",
                 "options": {"max-size": "10m", "max-file": "3", "compress": "false"}}
@@ -141,12 +142,22 @@ def _iso(ts: float) -> str:
 
 # ------------------------------------------------------------------ writing
 
-def gate(text: str, drop: tuple) -> str | None:
+def redact_target(text: str, own: list[str]) -> str:
+    """cfg.redact, then the target's own needles (runtime.box_needles: values its boxes set,
+    which never enter the global cache)."""
+    text = redact(text)
+    for v in own:
+        if v in text:
+            text = text.replace(v, REDACTED)
+    return text
+
+
+def gate(text: str, drop: tuple, own: list[str] = ()) -> str | None:
     """The log gate: None when a log_drop string is in the raw line, else redacted and cut."""
     low = text.lower()
     if any(d in low for d in drop):
         return None
-    text = redact(text)
+    text = redact_target(text, own)
     if len(text) > LINE_MAX:
         text = text[:LINE_MAX] + f" ‹line cut at {LINE_MAX} characters›"
     return text
@@ -158,6 +169,7 @@ class Writer:
     def __init__(self, platform: Platform, t: Target, drop: tuple):
         self.dir = _root_dirs(platform, t)
         self.drop = drop
+        self.own = R.box_needles(platform, t.project, t.name)
         self.syslog = None
         if platform.logs_syslog:
             import syslog
@@ -167,7 +179,7 @@ class Writer:
         self.written = self.dropped = 0
 
     def gate(self, text: str) -> str | None:
-        out = gate(text, self.drop)
+        out = gate(text, self.drop, self.own)
         if out is None:
             self.dropped += 1
         return out
@@ -468,6 +480,7 @@ def query(platform: Platform, st, project: Project, t: Target, since: str | None
     lo, hi = _iso(t0), _iso(t1)
     needle = grep.lower() if grep else None
     d = log_dir(platform, t.project, t.name)
+    own = R.box_needles(platform, t.project, t.name)
     hours = _hours(d)
     oldest = hours[0][0] if hours else None
     lines: deque = deque(maxlen=tail)
@@ -507,7 +520,7 @@ def query(platform: Platform, st, project: Project, t: Target, since: str | None
                 low = text.lower()
                 if any(x in low for x in project.log_drop):
                     continue
-                text = redact(text)
+                text = redact_target(text, own)
                 if needle and needle not in text.lower():
                     continue
                 matched += 1

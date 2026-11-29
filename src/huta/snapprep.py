@@ -76,9 +76,10 @@ def _sh(cmd: list[str], timeout: float = 600, check: bool = True) -> subprocess.
 
 # ------------------------------------------------------------------ the needle set
 
-def needle_set(platform: Platform, project: str, canaries: list[str]):
+def needle_set(platform: Platform, project: str, canaries: list[str], target: str | None = None):
     """Every value to look for, fresh and for this project only (not the redaction cache):
-    its live secret files, all its retired ones, the host's own tokens, and the canaries
+    its live secret files, all its retired ones, the host's own tokens, the target's box env
+    (live and retired: docs/PLAN-box-env.md, approved values only), and the canaries
     (which must exist and be at least MIN_NEEDLE long: a missing tripwire fails closed).
     Never staged, claimed or temporary files (a box chooses those). Returns (needles: name by
     bytes, canary values lowercased: name by bytes, a fingerprint of the sources, no values)."""
@@ -94,6 +95,19 @@ def needle_set(platform: Platform, project: str, canaries: list[str]):
         for f in sorted(r.iterdir()):
             if f.name.startswith(project + ".") and f.is_file() and not f.is_symlink():
                 files.append(("retired " + f.name.split(".")[1], f))
+    if target is not None:
+        from .runtime import BOX
+        b = sd / project / BOX
+        d = b / target
+        if d.is_dir() and not d.is_symlink():
+            for f in sorted(d.iterdir()):
+                if not f.name.startswith(".") and f.is_file() and not f.is_symlink():
+                    files.append(("box " + f.name, f))
+        r = b / RETIRED
+        if r.is_dir() and not r.is_symlink():
+            for f in sorted(r.iterdir()):
+                if f.name.startswith(target + ".") and f.is_file() and not f.is_symlink():
+                    files.append(("retired box " + f.name.split(".")[1], f))
     out: dict[bytes, str] = {}
     fp = hashlib.sha256()
     for name, f in files:
@@ -518,7 +532,7 @@ def _prepare(platform: Platform, st, project: Project, t: Target, row, log) -> d
     comp = app["components"][d["component"]]
     image = st.images(rel).get(comp["image"], rel["image_id"])
     check_image(image, rel["sha"], project.name)
-    needles_, canary, fingerprint = needle_set(platform, project.name, t.snapshot["canaries"])
+    needles_, canary, fingerprint = needle_set(platform, project.name, t.snapshot["canaries"], t.name)
     base = backup_dir(platform, t)
     # 2. Input: the current generation, pinned under the publish lock.
     inp = SN.input_dir(platform, project.name, t.name, sid)

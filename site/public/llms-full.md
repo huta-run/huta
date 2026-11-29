@@ -1506,6 +1506,7 @@ see each other: the box is the unit huta can tell apart.
 | `adopt` | string | | a file name in Caddy's sites directory (`*.caddy`) |
 | `health_timeout` | int | `30` | 5..900 seconds a new slot has to report healthy on `/healthz` |
 | `migrate_secrets` | array | `[]` | secret names `[migrate]` gets (it gets no others) |
+| `box_env` | bool | `true` | the project's boxes may set this target's own env: values in `secrets/<p>/.box/<target>/`, given to the public component only; a name the registry, huta or an operator secret already uses is refused, and a store that breaks a rule (say the registry took a name since, or `box_env = false` with values left) refuses plans and starts. Setting values from a box (`huta env`) is *planned* (`docs/PLAN-box-env.md`) |
 | `migrate_online` | bool | `false` | `true` lets a release migrate online when it asks (`[migrate] online = true`), the live release runs on the new schema, and releases may overlap |
 | `components.<name>` | table | | for a component of an app with several: `limits`, `env`, `secrets` (the target's own secrets reach only the public component) |
 | `external.<name>` | table | | where an `[external.<name>]` goes: `name` (Pages project or Worker), `account` (32 hex), `token` (a platform secret name; Cloudflare tokens are account-wide), Workers also `routes` (like `example.org/api/*`, in an allowed zone, not another target's host) and `compatibility_date`. Needs `[external] wrangler` in `huta.toml` |

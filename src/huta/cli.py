@@ -1303,7 +1303,7 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
             res = O.traffic(platform, project, t, req.get("since"), req.get("until"))
         else:
             res = O.crashes(platform, project, t.crashes, f"{project.name}/{t.name}",
-                            req.get("since"))
+                            req.get("since"), target=t.name)
         st.event(f"{op}-read", f"box {box} ({transport}) → {res['lines']} lines", None,
                  project.name, t.name)
         return {"ok": True, "text": res["text"], "truncated": res["truncated"]}
@@ -2090,7 +2090,8 @@ def cmd_observe(a):
         elif a.cmd == "traffic":
             res = O.traffic(platform, project, t, a.since, a.until)
         else:
-            res = O.crashes(platform, project, t.crashes, f"{project.name}/{t.name}", a.since)
+            res = O.crashes(platform, project, t.crashes, f"{project.name}/{t.name}", a.since,
+                            target=t.name)
     print(res["text"])
     return 0
 

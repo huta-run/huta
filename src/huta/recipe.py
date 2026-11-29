@@ -22,7 +22,7 @@ from . import edge
 from . import logs as L
 from . import runtime as R
 from . import store as S
-from .cfg import Platform, Project, Target
+from .cfg import ConfigError, Platform, Project, Target
 from .ext import UA
 from . import pg as PG
 from . import spec as SP
@@ -185,6 +185,7 @@ def compose_doc(platform: Platform, project: Project, t: Target, app: dict,
         return _compose_several(platform, project, t, app, images, with_secrets)
     comp = SP.public(app)
     mount = R.data_mount(app)
+    box = R.box_env(platform, project, t, with_secrets)   # the public component only
     services = {}
     for slot, port in zip(SLOTS, t.slots):
         image, sha = images[slot]
@@ -197,8 +198,10 @@ def compose_doc(platform: Platform, project: Project, t: Target, app: dict,
             "stop_grace_period": "10s",
             # Pinned, not the host's default: huta logs reads these files (logs.py).
             "logging": L.SLOT_LOGGING,
-            "environment": R.compose_escape(R.environment(platform, project, t, sha, slot,
-                                                          with_secrets, app)),
+            # Box env first: a name huta or the registry sets can never be overridden by it
+            # (box_env refuses those anyway).
+            "environment": R.compose_escape({**box, **R.environment(platform, project, t, sha,
+                                                                    slot, with_secrets, app)}),
             "labels": {"run.huta.project": project.name, "run.huta.target": t.name,
                        "run.huta.slot": slot, "run.huta.sha": sha},
             "networks": [f"n{NET_GEN}", *([f"pg{slot}"] if _uses_pg(t, app) else [])],
@@ -232,6 +235,7 @@ def compose_doc(platform: Platform, project: Project, t: Target, app: dict,
 def _compose_several(platform: Platform, project: Project, t: Target, app: dict,
                      images: dict, with_secrets: bool) -> dict:
     public = SP.public_name(app)
+    box = R.box_env(platform, project, t, with_secrets)   # the public component only
     services_ = {}
     networks = {}
     for slot, port in zip(SLOTS, t.slots):
@@ -259,8 +263,9 @@ def _compose_several(platform: Platform, project: Project, t: Target, app: dict,
                 "restart": "no" if worker else "unless-stopped",
                 "stop_grace_period": "10s",
                 "logging": L.SLOT_LOGGING,
-                "environment": R.compose_escape(R.component_environment(
-                    platform, project, t, sha, slot, cname, cname == public, with_secrets, app)),
+                "environment": R.compose_escape({**(box if cname == public else {}),
+                    **R.component_environment(platform, project, t, sha, slot, cname,
+                                              cname == public, with_secrets, app)}),
                 "labels": {"run.huta.project": project.name, "run.huta.target": t.name,
                            "run.huta.slot": slot, "run.huta.sha": sha,
                            "run.huta.component": cname,
@@ -1732,8 +1737,13 @@ def _abort_before_switch(platform, st, project, t, app, rid, images, idle, live_
         # (codex code review #2).
         old_app = json.loads(cur["app_toml"])
         health = SP.health(old_app)
-        write_compose(platform, t, compose_doc(platform, project, t, old_app,
-                                               {s: slot_images(st, cur, old_app) for s in SLOTS}))
+        try:
+            write_compose(platform, t, compose_doc(platform, project, t, old_app,
+                                                   {s: slot_images(st, cur, old_app) for s in SLOTS}))
+        except ConfigError as e:
+            # A box env store that broke a rule mid-release (docs/PLAN-box-env.md) must not keep
+            # the old slot down: _bring_back starts its own stopped containers as they were.
+            log(f"compose file not rewritten for the old slot: {e}")
     if stopped_old or copied:
         try:
             if copied:
