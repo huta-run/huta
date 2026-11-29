@@ -320,6 +320,46 @@ such as a PEM key, is set by the operator on the host). While a release of the p
 applying values, the host answers `a release of myapp is applying secrets right now; send the
 value again in a few minutes`. There is no way to read a value back.
 
+### `huta env …`: a target's own env, without the operator
+
+Variables for one target that the host registry doesn't list (a page password, an API key,
+twenty settings at project start), set from this box (request op `env`; the box must be in the
+project's `boxes`, and the target's `box_env` is on unless the operator turned it off). Only
+the target's public component gets them, as environment variables; jobs, `[migrate]`, diag
+and other components don't.
+
+```
+huta env set     <project> <target> NAME [NAME…] [--apply]   # values on stdin, one line each, in order
+huta env import  <project> <target> --from <env file> [NAME…] [--no-apply]   # every key, or the named ones
+huta env rm      <project> <target> NAME… [--apply]
+huta env discard <project> <target> [NAME…]                  # drop staged edits; live stays
+huta env list    <project> <target>                          # names: live / staged, when; never values
+huta env apply   <project> <target>                          # plan the live release with the staged edits
+```
+
+Values never go on the command line: `printf '%s\n' "$PASSWORD" | huta env set myapp prod
+PAGE_PASSWORD` (a terminal asks without echo), or `--from` a file that is not in the repo. The
+host **stages** each edit (never answered, logged or shown) and nothing changes until a release
+of that target the owner approves: `--apply` (and `import` by default) asks for one at once
+(`apply` plans the live release again with its images already on the host: no pack, no push;
+gates as for a submit), or the edits ride your next `huta submit`. One plan, one tap, for the
+whole batch. The plan lists names only:
+`🔑 box env of prod: +PAGE_PASSWORD ~API_KEY −OLD_FLAG, staged 11-09 14:02; it goes live with
+this release (the public component only)`. If that release ends `nothing-activated` or
+`rolled-back`, the old env is back and the edits are staged again.
+
+Rules (refused whole, nothing staged): a name the host registry uses for any target of the
+project, one huta sets (`DATABASE_URL`, `SENTRY_*`, `MATOMO_SITE_ID`, `HUTA_*`, proxy and loader
+variables), a canary, or an operator secret's name; a value that is empty, more than one line,
+has a control character or is over 8192 characters; more than 64 names or 128 KiB of values
+per target. `import` refuses a file with a line it can't read, a key twice, quotes that don't
+close at the end of the line, or ` #` in an unquoted value (put comments on their own lines). A
+value too large for one request as JSON (16 KiB; non-ASCII characters count six bytes) is set by
+the operator. A large import is checked whole first, then sent in parts; if a part is lost, run the same command again
+(what is already staged is skipped). `rm` only removes a live name (`discard` drops a staged
+edit). A plan made before more edits were staged still applies exactly what it listed; the
+rest waits for the next release.
+
 ### `huta snapshot …`: a sanitized copy of a target's data
 
 A copy of the target's data made by the repo's own `[[snapshot]]` command
@@ -446,7 +486,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta secret import <project> NAME… --from <env file>` | copy named keys from an existing `.env` (without names: every secret the registry lists); drops staged values for those names |
 | `huta secret rm <project> <NAME>…` | remove secrets (live and staged) |
 | `huta secret discard <project> <NAME>…` | drop a value a box staged, keep the live one (a plan that listed it can no longer be approved) |
-| `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. Setting values from a box (`huta env set\|import` on dev) is *planned* |
+| `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. The box side is `huta env` on dev |
 | `huta data status <project> <target>` | volume size, use, mount, last local and off-site backup |
 | `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |

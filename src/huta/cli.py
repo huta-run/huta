@@ -1237,6 +1237,91 @@ def _snapshot_line(v: dict) -> str:
     return line
 
 
+def _env_request(platform, st, project, t, req: dict, transport: str, box: str) -> dict:
+    """A box's op env (docs/PLAN-box-env.md). The project grant is checked already. Values are
+    write-only: never answered, logged or put in an event; the plan that applies them lists
+    names only."""
+    action = req["action"]
+    who = f"box {box} ({transport})"
+    if action == "list":
+        rows = R.box_list(platform, project.name, t.name)
+        text = "\n".join(f"{n:<32} {s}, {time.strftime('%m-%d %H:%M', time.localtime(m))}"
+                         for n, s, m in rows) or "(no box env)"
+        if not R.box_enabled(t):
+            text = f"box env is off for {project.name}/{t.name} (box_env = false)\n" + text
+        return {"ok": True, "text": text}
+    if action == "apply":
+        return _env_apply(platform, st, project, t, box, transport)
+    try:
+        fd = st.acquire(project.name, R.SECRETS_LOCK, wait=20)
+    except RuntimeError:
+        raise ConfigError(f"a release of {project.name} is applying secrets right now; "
+                          "send the request again in a few minutes") from None
+    try:
+        if action == "check":
+            R.box_check(platform, project, t, req["batch"])
+            return {"ok": True, "text": f"the batch fits the box env of {t.name}"}
+        if action == "discard":
+            out = R.box_discard(platform, project.name, t.name, req.get("names"))
+            if out:
+                st.event("env-discarded", f"staged edits of {', '.join(out)} discarded by {who}",
+                         None, project.name, t.name)
+            return {"ok": True, "text": f"discarded: {', '.join(out)}" if out else "nothing staged"}
+        edits = dict(req["values"]) if action == "set" else {n: None for n in req["names"]}
+        changed = R.box_stage(platform, project, t, edits, part=req.get("part", False))
+    finally:
+        os.close(fd)
+    if changed:
+        st.event("env-staged", f"{'values' if action == 'set' else 'removal'} of "
+                 f"{', '.join(changed)} staged by {who}", None, project.name, t.name)
+    same = sorted(set(edits) - set(changed))
+    return {"ok": True, "text": (
+        (f"staged for {t.name}: {', '.join(changed)}" if changed else "nothing new to stage")
+        + (f" (already staged or live: {', '.join(same)})" if same else "")
+        + f". They go live with the next release of {t.name} the owner approves; "
+        f"`huta env apply {project.name} {t.name}` plans one from the live release.")}
+
+
+def _env_apply(platform, st, project, t, box: str, transport: str) -> dict:
+    """Plan the live release again, with its images already on this host (nothing is pushed or
+    imported), so the staged box env edits go live with one approval."""
+    with st.lock(project.name, t.name), st.lock(project.name, R.SECRETS_LOCK, wait=60):
+        recipe.reconcile(platform, st, project, t, say)
+        settle_journal(platform, st, project)
+        if not R.box_staged(platform, project.name, t.name):
+            raise ConfigError(f"no box env edits are staged for {t.name}; nothing to apply")
+        live = st.live(project.name, t.name)
+        if not live:
+            raise ConfigError(f"nothing is live on {t.name}: submit a release; it applies the "
+                              "staged edits")
+        cur = st.release(live["release_id"])
+        _gates(GitHub(platform), project, t, cur["sha"])   # as a submit: still on main, CI green
+        rid = _plan_rollback(platform, project, st, t, cur,
+                             note=f"box env edits from {box}: the live release again")
+    st.event("env-apply", f"plan {rid} for the staged box env, asked by box {box} ({transport})",
+             rid, project.name, t.name)
+    return _plan_answer(platform, st, project, t, rid, box, transport)
+
+
+def _plan_answer(platform, st, project, t, rid: str, box: str, transport: str) -> dict:
+    """Tell the owner about a plan a box asked for, and answer the box."""
+    text = plan_text(st, rid)
+    delivered = tell(platform, st, rid)
+    delivered = ask(platform, st, rid) and delivered
+    notify(platform, f"huta: plan {rid} for {project.name}/{t.name} (from {box}, {transport}) "
+                     f"waits for approval\n\napprove: sudo huta approve {rid}")
+    from .notify import history_note
+    note, warn = history_note(json.loads(st.release(rid)["plan"]))
+    # The box prints "next" as it is (every client version): an approval message that didn't
+    # reach Telegram is said there, so the agent can tell the owner.
+    ans = {"ok": True, "release": rid, "state": S.PLANNED, "text": text,
+           "next": "waiting for the owner's approval"
+           + ("" if delivered else "; " + UNDELIVERED.format(rid=rid))}
+    if warn:
+        ans["warning"] = note       # the client repeats it last, where it can't be missed
+    return ans
+
+
 def _snapshot_request(platform, st, project, t, req: dict, transport: str, box: str) -> dict:
     """The box's snapshot ops (docs/PLAN-snapshot.md, S3). The project grant is checked
     already. Answers carry only snapdeliver.box_view: never the command's output, events,
@@ -1360,6 +1445,8 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
     t = target_of(project, req["target"], gateway_ok=op == "traffic")
     if op.startswith("snapshot"):
         return _snapshot_request(platform, st, project, t, req, transport, box)
+    if op == "env":
+        return _env_request(platform, st, project, t, req, transport, box)
     if op in ("egress-log", "traffic", "crashes"):
         from . import observe as O
         if op == "egress-log":
@@ -1444,21 +1531,7 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
                 subprocess.run(["docker", "image", "rm", itag], capture_output=True, timeout=120)
         raise
     st.event("submitted-by", f"from {box} ({transport})", rid, project.name, t.name)
-    text = plan_text(st, rid)
-    delivered = tell(platform, st, rid)
-    delivered = ask(platform, st, rid) and delivered
-    notify(platform, f"huta: plan {rid} for {project.name}/{t.name} (from {box}, {transport}) "
-                     f"waits for approval\n\napprove: sudo huta approve {rid}")
-    from .notify import history_note
-    note, warn = history_note(json.loads(st.release(rid)["plan"]))
-    # The box prints "next" as it is (every client version): an approval message that didn't
-    # reach Telegram is said there, so the agent can tell the owner.
-    ans = {"ok": True, "release": rid, "state": S.PLANNED, "text": text,
-           "next": "waiting for the owner's approval"
-           + ("" if delivered else "; " + UNDELIVERED.format(rid=rid))}
-    if warn:
-        ans["warning"] = note       # the client repeats it last, where it can't be missed
-    return ans
+    return _plan_answer(platform, st, project, t, rid, box, transport)
 
 
 def cmd_intake(a):

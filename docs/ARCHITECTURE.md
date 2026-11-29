@@ -806,6 +806,7 @@ huta crashes <project> <target|legacy> [--since 1d]
 huta diag   <project> <target> <name>
 huta secret set <project> <NAME>          # value from stdin; staged until an approved release
 huta secret import <project> NAME… --from <env file>
+huta env set|import|rm|discard|list|apply <project> <target> [NAME…] [--from <file>] [--apply | --no-apply]
 huta snapshot request <project> <target> <name> [--reason …] [--wait]   # pull only until S4
 huta snapshot list <project> <target>     # this box's snapshots of the target
 huta snapshot status|rm <project> <target> <id>
@@ -894,12 +895,11 @@ it again.
 - **Known limit:** a value a box sent becomes a live value, and so a needle, once the owner
   approves the release that applies it, and stays one for 30 days after it is retired. A box
   that got such a value approved can blank out text that contains it in later plans and
-  events. Planned: values a box sends for names of its own (`docs/PLAN-box-env.md`) never enter
-  the global redactor.
+  events. Values a box sets for a target's own env (box env, below) never enter the global
+  redactor.
 
-**Box env** (`docs/PLAN-box-env.md`; the store, its rules, recipients, redaction, staging,
-approval and the host's `huta env list|rm|discard` are built; the box's `huta env` commands are
-*planned*). A target's own env, set by the
+**Box env** (`docs/PLAN-box-env.md`; built through B3, `gen` and job grants are *planned*). A
+target's own env, set by the
 project's boxes: `secrets/<p>/.box/<target>/<NAME>` (registry `box_env`, default `true`; never
 for a gateway). A separate store, so a box value never aliases, shadows or falls back to an
 operator secret.
@@ -951,6 +951,22 @@ operator secret.
   the old store back (a removed value returns, an added one goes) and stages the edits again
   unless a newer one was sent meanwhile. `tests/test_crash.py` (`BoxEnvApply`) kills the apply
   and the settling after every file operation and state change.
+- **From a box:** op `env` {project, target, action} (both transports; the box must be in the
+  project's `boxes`). `set` {values: {NAME: one line}} and `rm` {names} stage a batch under the
+  secrets lock (20 s, then "send again"); a `set` with `part: true` is one part of a batch
+  `check` passed whole, so its caps are checked on the staged edits alone (the plan checks the
+  result); `discard` [{names}] drops staged edits; `list` gives
+  names, states and times; `check` {batch: {NAME: bytes or null}} runs the whole batch's rules
+  and caps without staging; `apply` plans the live release again (`_plan_rollback` of the live
+  release's images already on the host: nothing pushed or imported; the gates as for a submit;
+  refused with nothing staged or nothing live) and notifies the owner like a submit. Requests
+  stay within 16 KiB: the client's `huta env import` checks the whole file with `check`, sends
+  it in parts, then asks `apply` (unless `--no-apply`); a part that is lost is sent again by
+  running the same command (staged edits are skipped). The client parses env files strictly (a
+  line without `=`, a bad name, a key twice, unclosed quotes or ` #` in an unquoted value refuses
+  the file; a value whose request would pass 16 KiB is refused before anything is sent). Values are never answered,
+  logged or put in an event (events `env-staged`, `env-discarded`, `env-apply` carry names);
+  over pull the request file is 0600 and removed if the host never claims it.
 
 **Client updates.** Every answer carries `"huta": "<host revision>"` (`/opt/huta/REVISION`). The
 client records its own in `~/.local/lib/huta-client/REVISION` (written by `install-client.sh`).

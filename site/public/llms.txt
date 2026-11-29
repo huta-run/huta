@@ -18,7 +18,7 @@ This index is served as https://huta.run/llms.md; `/llms.txt` and `/llms-full.tx
 - [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / snapshot / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
 - [Transports](https://huta.run/docs/transports.md): pull and push, setup for each (push: one host user `huta-<box>` per box), the request format, single-use request ids, snapshots in the outbox
 - [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, data snapshot plans (✅ Send), notifications
-- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes and diag), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
+- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, or set one target's own env with `huta env`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes and diag), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
 - [FAQ](https://huta.run/docs/faq.md): exact refusal messages and Telegram button replies, and what to do about each
 
 ## Optional

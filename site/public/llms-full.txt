@@ -923,7 +923,8 @@ Also tell the human, without being asked, when:
   plan);
 - a secret's name isn't in the registry yet: give the name (once it is, you can send the value
   yourself with `huta secret set <project> <NAME>`; if you don't have the value, say
-  `sudo huta secret set <project> <NAME>`);
+  `sudo huta secret set <project> <NAME>`). A variable only the target's web container needs
+  you can set yourself instead, with `huta env set` (the owner approves it in the plan);
 - an outcome is `nothing-activated` on a first deploy (the site is still not released) or
   `needs-human`: give the release id and the `huta log <release>` output.
 
@@ -1506,7 +1507,7 @@ see each other: the box is the unit huta can tell apart.
 | `adopt` | string | | a file name in Caddy's sites directory (`*.caddy`) |
 | `health_timeout` | int | `30` | 5..900 seconds a new slot has to report healthy on `/healthz` |
 | `migrate_secrets` | array | `[]` | secret names `[migrate]` gets (it gets no others) |
-| `box_env` | bool | `true` | the project's boxes may set this target's own env: values in `secrets/<p>/.box/<target>/`, given to the public component only; a name the registry, huta or an operator secret already uses is refused, and a store that breaks a rule (say the registry took a name since, or `box_env = false` with values left) refuses plans and starts. Setting values from a box (`huta env`) is *planned* (`docs/PLAN-box-env.md`) |
+| `box_env` | bool | `true` | the project's boxes may set this target's own env: values in `secrets/<p>/.box/<target>/`, given to the public component only; a name the registry, huta or an operator secret already uses is refused, and a store that breaks a rule (say the registry took a name since, or `box_env = false` with values left) refuses plans and starts. Set from a box with `huta env` ([commands](commands.md)) |
 | `migrate_online` | bool | `false` | `true` lets a release migrate online when it asks (`[migrate] online = true`), the live release runs on the new schema, and releases may overlap |
 | `components.<name>` | table | | for a component of an app with several: `limits`, `env`, `secrets` (the target's own secrets reach only the public component) |
 | `external.<name>` | table | | where an `[external.<name>]` goes: `name` (Pages project or Worker), `account` (32 hex), `token` (a platform secret name; Cloudflare tokens are account-wide), Workers also `routes` (like `example.org/api/*`, in an allowed zone, not another target's host) and `compatibility_date`. Needs `[external] wrangler` in `huta.toml` |
@@ -1588,6 +1589,13 @@ declare needs, the operator grants them.
   the new ones staged again. While it runs, the project's jobs already read the new values.
 - A box sends one line (up to 8192 characters, no control characters). A multi-line secret,
   such as a PEM key, is set by the operator on the host.
+- **A target's own env, without the operator** (box env): `huta env set|import <project>
+  <target>` stages variables the registry doesn't list, for that one target; they go live
+  with the next release of it the owner approves (`huta env apply` plans one from the live
+  release), and only its public component gets them (not jobs, `[migrate]` or other
+  components). Names the registry or huta already use are refused. Good for a page password
+  that changes often or a set of settings at project start; a value shared by several targets
+  or given to a job is still a registry secret. See [commands](commands.md).
 - Never pass a value as a command-line argument or paste it into chat: pipe it in
   (`printf %s "$VALUE" | huta secret set …`) or point `--from` at a file that is not in the repo.
 - A secret only a job needs (a chat token for a watcher, say) goes in `job_secrets` for that
@@ -1605,8 +1613,10 @@ declare needs, the operator grants them.
   rules limit where, not what.
 
 **Ask the operator for:** each variable name and whether it is secret (they add names to the
-registry). Values: send them yourself with `huta secret set` when you have them, or the
-operator sets them on the host. Never in chat, the repo or a commit.
+registry) when a job, `[migrate]`, a non-public component or several targets need it; one
+target's own variables you can set yourself with `huta env`. Values: send them yourself with
+`huta secret set` / `huta env set` when you have them, or the operator sets them on the host.
+Never in chat, the repo or a commit.
 
 ## Monitoring
 
@@ -2441,6 +2451,46 @@ such as a PEM key, is set by the operator on the host). While a release of the p
 applying values, the host answers `a release of myapp is applying secrets right now; send the
 value again in a few minutes`. There is no way to read a value back.
 
+### `huta env …`: a target's own env, without the operator
+
+Variables for one target that the host registry doesn't list (a page password, an API key,
+twenty settings at project start), set from this box (request op `env`; the box must be in the
+project's `boxes`, and the target's `box_env` is on unless the operator turned it off). Only
+the target's public component gets them, as environment variables; jobs, `[migrate]`, diag
+and other components don't.
+
+```
+huta env set     <project> <target> NAME [NAME…] [--apply]   # values on stdin, one line each, in order
+huta env import  <project> <target> --from <env file> [NAME…] [--no-apply]   # every key, or the named ones
+huta env rm      <project> <target> NAME… [--apply]
+huta env discard <project> <target> [NAME…]                  # drop staged edits; live stays
+huta env list    <project> <target>                          # names: live / staged, when; never values
+huta env apply   <project> <target>                          # plan the live release with the staged edits
+```
+
+Values never go on the command line: `printf '%s\n' "$PASSWORD" | huta env set myapp prod
+PAGE_PASSWORD` (a terminal asks without echo), or `--from` a file that is not in the repo. The
+host **stages** each edit (never answered, logged or shown) and nothing changes until a release
+of that target the owner approves: `--apply` (and `import` by default) asks for one at once
+(`apply` plans the live release again with its images already on the host: no pack, no push;
+gates as for a submit), or the edits ride your next `huta submit`. One plan, one tap, for the
+whole batch. The plan lists names only:
+`🔑 box env of prod: +PAGE_PASSWORD ~API_KEY −OLD_FLAG, staged 11-09 14:02; it goes live with
+this release (the public component only)`. If that release ends `nothing-activated` or
+`rolled-back`, the old env is back and the edits are staged again.
+
+Rules (refused whole, nothing staged): a name the host registry uses for any target of the
+project, one huta sets (`DATABASE_URL`, `SENTRY_*`, `MATOMO_SITE_ID`, `HUTA_*`, proxy and loader
+variables), a canary, or an operator secret's name; a value that is empty, more than one line,
+has a control character or is over 8192 characters; more than 64 names or 128 KiB of values
+per target. `import` refuses a file with a line it can't read, a key twice, quotes that don't
+close at the end of the line, or ` #` in an unquoted value (put comments on their own lines). A
+value too large for one request as JSON (16 KiB; non-ASCII characters count six bytes) is set by
+the operator. A large import is checked whole first, then sent in parts; if a part is lost, run the same command again
+(what is already staged is skipped). `rm` only removes a live name (`discard` drops a staged
+edit). A plan made before more edits were staged still applies exactly what it listed; the
+rest waits for the next release.
+
 ### `huta snapshot …`: a sanitized copy of a target's data
 
 A copy of the target's data made by the repo's own `[[snapshot]]` command
@@ -2567,7 +2617,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta secret import <project> NAME… --from <env file>` | copy named keys from an existing `.env` (without names: every secret the registry lists); drops staged values for those names |
 | `huta secret rm <project> <NAME>…` | remove secrets (live and staged) |
 | `huta secret discard <project> <NAME>…` | drop a value a box staged, keep the live one (a plan that listed it can no longer be approved) |
-| `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. Setting values from a box (`huta env set\|import` on dev) is *planned* |
+| `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. The box side is `huta env` on dev |
 | `huta data status <project> <target>` | volume size, use, mount, last local and off-site backup |
 | `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |
@@ -2624,6 +2674,10 @@ One JSON object, at most 16 KiB:
 {"v": 1, "id": "<16 hex>", "op": "client"}                                     (huta self-update)
 {"v": 1, "id": "<16 hex>", "op": "secret", "project": "myapp", "name": "API_TOKEN",
  "value": "<one line, 1..8192 characters>"}              (huta secret set; staged until an approved release)
+{"v": 1, "id": "<16 hex>", "op": "env", "project": "myapp", "target": "<target>", "action": "set",
+ "values": {"<NAME>": "<one line>", …}[, "part": true]}   (huta env; actions: set, rm {"names": […]},
+                                               discard [{"names"}], list, apply,
+                                               check {"batch": {"<NAME>": <bytes> | null}})
 {"v": 1, "id": "<16 hex>", "op": "snapshot", "project": "myapp", "target": "<target>",
  "snapshot": "<name>"[, "reason": "<one line, ≤200 printable>"]}   (pull only for now)
 {"v": 1, "id": "<16 hex>", "op": "snapshot-list", "project": "myapp", "target": "<target>"}
@@ -3058,8 +3112,10 @@ A failure to notify never affects a release.
   ([Runtime](runtime.md#secrets-and-environment)). Its value is set either by the owner on
   the host (`sudo huta secret set <project> <NAME>`) or from your box with
   `huta secret set <project> <NAME>` (stdin) / `huta secret import … --from <file>`: the host
-  stages it, and it goes live only with a release the owner approves. Never put a value on a
-  command line, in chat or in a message to the human; give the human names only.
+  stages it, and it goes live only with a release the owner approves. A variable only one
+  target's web container needs can also be set without the operator: `huta env set|import`
+  (staged the same way; see [commands](commands.md)). Never put a value on a command line, in
+  chat or in a message to the human; give the human names only.
 
 ## You ask, the host decides
 
@@ -3253,6 +3309,13 @@ Submit again; the new plan is made against the current values.
 <project> <NAME>` with the value on stdin. It is staged and goes live with the next release
 of a target that uses it, once the owner approves that release; the plan lists it. You can't
 read a value back.
+
+**Can I add a variable the registry doesn't list?** For one target's web container, yes:
+`huta env set <project> <target> NAME --apply` (value on stdin) or `huta env import <project>
+<target> --from <file>`. The owner approves it with one tap; the plan shows names only. Refused
+names (`… the host registry already uses it`, `… huta sets it`, `reserved`) need the operator
+or another name. `box env of myapp/prod: box_env is off for this target`: the operator turned
+it off; ask them.
 
 **`ConfigError: app.toml: smoke[0]: …`**: a check has a wrong key or value: `path` must start
 with `/`, `status` is an int, `headers`/`request_headers` are tables of one-line strings,

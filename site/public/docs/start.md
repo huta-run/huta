@@ -209,7 +209,8 @@ Also tell the human, without being asked, when:
   plan);
 - a secret's name isn't in the registry yet: give the name (once it is, you can send the value
   yourself with `huta secret set <project> <NAME>`; if you don't have the value, say
-  `sudo huta secret set <project> <NAME>`);
+  `sudo huta secret set <project> <NAME>`). A variable only the target's web container needs
+  you can set yourself instead, with `huta env set` (the owner approves it in the plan);
 - an outcome is `nothing-activated` on a first deploy (the site is still not released) or
   `needs-human`: give the release id and the `huta log <release>` output.
 

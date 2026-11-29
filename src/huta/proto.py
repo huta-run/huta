@@ -24,6 +24,12 @@ kernel (the socket peer's uid).
   {"v": 1, "id": "...", "op": "client"}                            (the client bundle, for self-update)
   {"v": 1, "id": "...", "op": "secret", "project": "hello", "name": "API_TOKEN", "value": "..."}
                        (stages a new value; it goes live only with a release the owner approves)
+  {"v": 1, "id": "...", "op": "env", "project": "hello", "target": "prod", "action": "set",
+   "values": {"PAGE_PASSWORD": "..."}}       (action set: stage values for the target's own env;
+                                              rm: "names": [...]; discard: optional "names";
+                                              list, apply: nothing else; check: "batch":
+                                              {NAME: value length, or null for a removal})
+                       (docs/PLAN-box-env.md: staged, live only with a release the owner approves)
   {"v": 1, "id": "...", "op": "snapshot", "project": "hello", "target": "prod",
    "snapshot": "<name>"[, "reason": "<one line, 1..200 characters>"]}
                        (a data snapshot the live release declares; pull only until S4)
@@ -44,7 +50,7 @@ import re
 MAX_REQUEST = 16 * 1024
 OPS = {"submit", "status", "log", "jobs", "logs", "egress-log", "traffic", "crashes", "diag",
        "credentials", "client", "secret", "snapshot", "snapshot-list", "snapshot-status",
-       "snapshot-rm"}
+       "snapshot-rm", "env"}
 MAX_SECRET = 8 * 1024    # characters; the client also checks the encoded request fits MAX_REQUEST
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 FIELDS = {
@@ -64,11 +70,17 @@ FIELDS = {
     "snapshot-list": {"project", "target"},          # this box's snapshots of the target
     "snapshot-status": {"project", "target", "snapshot_id"},
     "snapshot-rm": {"project", "target", "snapshot_id"},
+    "env": {"project", "target", "action"},          # a target's box env (docs/PLAN-box-env.md)
 }
+ENV_ACTIONS = {"set": {"values"}, "rm": {"names"}, "discard": set(), "list": set(),
+               "apply": set(), "check": {"batch"}}
+ENV_OPTIONAL = {"discard": {"names"}, "set": {"part"}}
+ENV_MAX_NAMES = 64       # = runtime.BOX_MAX_NAMES
+ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 OPTIONAL = {"submit": {"digest", "images"},  # push: the digest the box pushed; several images
             "logs": {"since", "until", "grep", "tail", "slot", "release", "job", "component"},
             "egress-log": {"since", "until"}, "traffic": {"since", "until"},
-            "crashes": {"since"}, "snapshot": {"reason"}}
+            "crashes": {"since"}, "snapshot": {"reason"}, "env": {"values", "names", "batch", "part"}}
 WHEN = r"\d{1,6}[smhd]|\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?Z?"   # = logs.WHEN_PATTERN
 PUSH_ONLY = {"credentials"}
 ID = re.compile(r"[0-9a-f]{16}")
@@ -144,6 +156,8 @@ def parse(raw: bytes) -> dict:
     _str(d, "reason", r"[^\x00-\x1f\x7f]{1,200}")
     # A plain substring, matched after redaction: no pattern language to hang or probe with.
     _str(d, "grep", r"[^\x00-\x1f\x7f]{1,200}")
+    if op == "env":
+        _env(d)
     if "tail" in d and not (type(d["tail"]) is int and 1 <= d["tail"] <= 5000):
         raise RequestError("tail must be 1..5000")
     if "value" in d:
@@ -158,3 +172,41 @@ def parse(raw: bytes) -> dict:
                                "without control characters (a multi-line secret is set by the "
                                "operator on the host)")
     return d
+
+
+ENV_VALUE = re.compile(r"[^\x00-\x1f\x7f]{1,%d}" % MAX_SECRET)
+
+
+def _env(d: dict) -> None:
+    """op env: which fields each action takes, and their shapes. Values are never quoted in
+    an error (errors are logged and answered)."""
+    action = d["action"]
+    if not isinstance(action, str) or action not in ENV_ACTIONS:
+        raise RequestError(f"env action must be one of {sorted(ENV_ACTIONS)}")
+    have = set(d) & {"values", "names", "batch", "part"}
+    if "part" in d and d["part"] is not True:
+        raise RequestError("part must be true")
+    want, may = ENV_ACTIONS[action], ENV_OPTIONAL.get(action, set())
+    if want - have or have - want - may:
+        raise RequestError(f"env {action} takes {sorted(want | may) or 'no fields'}")
+
+    def names_ok(keys) -> bool:
+        return all(isinstance(k, str) and ENV_NAME.fullmatch(k) for k in keys)
+    if "values" in d:
+        v = d["values"]
+        if not isinstance(v, dict) or not 1 <= len(v) <= ENV_MAX_NAMES or not names_ok(v):
+            raise RequestError(f"values must map 1..{ENV_MAX_NAMES} variable names to values")
+        if not all(isinstance(x, str) and ENV_VALUE.fullmatch(x) for x in v.values()):
+            raise RequestError(f"each value must be one line of 1..{MAX_SECRET} characters, "
+                               "without control characters")
+    if "names" in d:
+        n = d["names"]
+        if not isinstance(n, list) or not 1 <= len(n) <= ENV_MAX_NAMES or not names_ok(n) \
+                or len(set(n)) != len(n):
+            raise RequestError(f"names must be 1..{ENV_MAX_NAMES} distinct variable names")
+    if "batch" in d:
+        b = d["batch"]
+        if not isinstance(b, dict) or not 1 <= len(b) <= 2 * ENV_MAX_NAMES or not names_ok(b) \
+                or not all(x is None or (type(x) is int and 1 <= x <= 4 * MAX_SECRET)
+                           for x in b.values()):
+            raise RequestError("batch must map variable names to value lengths in bytes (null: removal)")

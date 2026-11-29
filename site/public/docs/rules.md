@@ -30,8 +30,10 @@
   ([Runtime](runtime.md#secrets-and-environment)). Its value is set either by the owner on
   the host (`sudo huta secret set <project> <NAME>`) or from your box with
   `huta secret set <project> <NAME>` (stdin) / `huta secret import … --from <file>`: the host
-  stages it, and it goes live only with a release the owner approves. Never put a value on a
-  command line, in chat or in a message to the human; give the human names only.
+  stages it, and it goes live only with a release the owner approves. A variable only one
+  target's web container needs can also be set without the operator: `huta env set|import`
+  (staged the same way; see [commands](commands.md)). Never put a value on a command line, in
+  chat or in a message to the human; give the human names only.
 
 ## You ask, the host decides
 

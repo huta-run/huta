@@ -587,7 +587,7 @@ def _box_caps(env: dict[str, str | None], where: str) -> None:
 
 
 def box_stage(platform: Platform, project: Project, t: Target,
-              edits: dict[str, str | None]) -> list[str]:
+              edits: dict[str, str | None], part: bool = False) -> list[str]:
     """Stage a batch: name -> value, or None to remove a live name. The whole batch is checked
     first (names, values, the caps of what would result with everything already staged) and
     refused whole; then each edit is written (unique temp file, rename, directory fsync). The
@@ -610,7 +610,13 @@ def box_stage(platform: Platform, project: Project, t: Target,
         elif not box_value_ok(v):
             raise ConfigError(f"{where}: {n}: one line of 1..{BOX_VALUE_MAX} characters, no "
                               "control characters")
-    _box_caps({**live, **pending, **edits}, where)
+    if part:
+        # One part of a batch `box_check` passed whole: what a part leaves in between may be
+        # over the caps (a value grows before another shrinks). The staged edits alone must
+        # still fit, and the plan checks the result (box_edits).
+        _box_caps({**pending, **edits}, where)
+    else:
+        _box_caps({**live, **pending, **edits}, where)
     d = _box_root_dirs(platform, project.name, t.name)
     changed = []
     # Removals first: a batch cut short by a crash then holds no more names than its whole.
@@ -631,6 +637,28 @@ def box_stage(platform: Platform, project: Project, t: Target,
         changed.append(n)
     _fsync_dir(d)
     return changed
+
+
+def box_check(platform: Platform, project: Project, t: Target,
+              batch: dict[str, int | None]) -> None:
+    """Check a whole batch before a client sends it in several requests: names, removals of
+    live names only, and the caps of what it would leave (value lengths only, no values).
+    Raises ConfigError naming the first problem; nothing is staged."""
+    where = f"box env of {project.name}/{t.name}"
+    if not box_enabled(t):
+        raise ConfigError(f"{where}: box_env is off for this target")
+    live = box_env(platform, project, t)
+    pending = _box_pending(platform, project, t)
+    sizes: dict[str, int | None] = {n: len(v.encode()) for n, v in live.items()}
+    sizes.update({n: (None if v is None else len(v.encode())) for n, v in pending.items()})
+    for n, size in batch.items():
+        why = box_refusal(platform, project, n)
+        if why:
+            raise ConfigError(f"{where}: {n}: {why}")
+        if size is None and n not in live:
+            raise ConfigError(f"{where}: {n} is not set (discard drops a staged edit)")
+        sizes[n] = size
+    _box_caps({n: "x" * s for n, s in sizes.items() if s is not None}, where)
 
 
 def box_discard(platform: Platform, project: str, target: str, names=None) -> list[str]:

@@ -1,6 +1,6 @@
 # Plan: box env (`huta env`)
 
-Status: B0–B2 **built**; B3–B4 **planned**. Reviewed by codex, grok and agy (2026-11-29); their findings
+Status: B0–B3 **built**; B4 **planned**. Reviewed by codex, grok and agy (2026-11-29); their findings
 are folded in below.
 
 ## Goal
@@ -68,8 +68,9 @@ huta env gen    <p> <target> NAME          [--apply]   # B4: host makes the valu
 ```
 
 A request is one batch: validated whole, then staged whole under the secrets lock, or refused
-whole. Import parses strictly (a malformed line or a repeated key refuses the file). The `env` op
-gets its own request cap sized for the 128 KiB store. Sending the same bytes again changes nothing.
+whole. Import parses strictly (a malformed line or a repeated key refuses the file). Requests
+keep the 16 KiB cap; a larger import is checked whole (`check`) and sent in parts. Sending the
+same bytes again changes nothing.
 
 **Apply.** `apply` (or `--apply`) plans the **live release's images already on the host**, the
 way a rollback plan does: gates and image checks run again, nothing is pushed or imported. With
@@ -104,7 +105,9 @@ values in the first place.
 
 ## Decided
 
-- Op `env` gets one request cap of its own (160 KiB), no chunked batches.
+- Requests stay within the 16 KiB cap (changing it would mean reinstalling `huta-ssh` on every
+  host): `huta env import` checks the whole batch first (`check`, value lengths only), then
+  sends it in parts. (Earlier: one 160 KiB cap.)
 - The operator has `huta env list|rm|discard` on the host too (B2), staged and approved like a
   box's edits; it is how a store is emptied after `box_env = false`.
 
@@ -143,7 +146,7 @@ file operation and state change, for a mixed batch (replace, add, remove) with `
 `nothing-activated`, and with the settling killed too. Not done: a crash test through the real
 `cmd_approve` (its gates and Telegram calls aren't in the fake host).
 
-**B3. Box ops and client.**
+**B3. Box ops and client. Built.**
 `proto.py` (op `env`, its schema and cap), `cli.py` (handler, `apply` planning of live images),
 `client.py` (`huta env …`, strict dotenv). Tests: both transports, batch refusal on any bad name,
 oversized import, repeated request, `apply` with nothing live, failure after staging then retry.

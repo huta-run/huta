@@ -37,6 +37,10 @@ One JSON object, at most 16 KiB:
 {"v": 1, "id": "<16 hex>", "op": "client"}                                     (huta self-update)
 {"v": 1, "id": "<16 hex>", "op": "secret", "project": "myapp", "name": "API_TOKEN",
  "value": "<one line, 1..8192 characters>"}              (huta secret set; staged until an approved release)
+{"v": 1, "id": "<16 hex>", "op": "env", "project": "myapp", "target": "<target>", "action": "set",
+ "values": {"<NAME>": "<one line>", …}[, "part": true]}   (huta env; actions: set, rm {"names": […]},
+                                               discard [{"names"}], list, apply,
+                                               check {"batch": {"<NAME>": <bytes> | null}})
 {"v": 1, "id": "<16 hex>", "op": "snapshot", "project": "myapp", "target": "<target>",
  "snapshot": "<name>"[, "reason": "<one line, ≤200 printable>"]}   (pull only for now)
 {"v": 1, "id": "<16 hex>", "op": "snapshot-list", "project": "myapp", "target": "<target>"}

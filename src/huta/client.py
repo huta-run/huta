@@ -354,7 +354,7 @@ def _send(req: dict, wait: bool) -> dict | None:
             except FileNotFoundError:
                 pass                               # the host claimed it meanwhile
         time.sleep(1)
-    if req["op"] == "secret":
+    if req["op"] in ("secret", "env"):
         # Claimed but not answered yet: the host may still stage it, so wait for its answer.
         if not placed.exists():
             for _ in range(120):
@@ -513,6 +513,136 @@ def _read_env_file(path: str) -> dict[str, str]:
     """KEY=VALUE lines (comments, blank lines, `export `, simple quotes), as the host reads them."""
     from .runtime import parse_env_file
     return parse_env_file(Path(path).read_text())
+
+
+def _strict_env(path: str) -> dict[str, str]:
+    """KEY=VALUE lines, refused whole on anything unclear (a line without =, a bad name, a key
+    twice): a box env import must not drop or replace a variable silently. Comments, blank
+    lines, `export ` and one pair of matching quotes are allowed, as the host reads env files."""
+    import re as _re
+    out: dict[str, str] = {}
+    for i, line in enumerate(Path(path).read_text().splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        k, sep, v = line.partition("=")
+        k, v = k.strip(), v.strip()
+        if not sep or not _re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", k):
+            raise ClientError(f"{path}:{i}: not a KEY=VALUE line with an UPPER_CASE name")
+        if k in out:
+            raise ClientError(f"{path}:{i}: {k} appears twice")
+        if v[:1] in ("'", '"'):
+            q = v[0]
+            if len(v) < 2 or v[-1] != q or q in v[1:-1]:
+                raise ClientError(f"{path}:{i}: {k}: quotes that don't close at the end of the "
+                                  "line (no comment after a quoted value)")
+            v = v[1:-1]
+        elif " #" in v:
+            raise ClientError(f"{path}:{i}: {k}: ' #' in an unquoted value (a comment? quote "
+                              "the value, or move the comment to its own line)")
+        out[k] = v
+    return out
+
+
+def _env_values_ok(values: dict[str, str]) -> None:
+    import re as _re
+    from .proto import ENV_MAX_NAMES, MAX_SECRET
+    if len(values) > ENV_MAX_NAMES:
+        raise ClientError(f"{len(values)} variables; a target's box env holds at most {ENV_MAX_NAMES}")
+    for name, value in values.items():
+        if not value or len(value) > MAX_SECRET or _re.search(r"[\x00-\x1f\x7f]", value):
+            raise ClientError(f"{name}: one line of 1..{MAX_SECRET} characters, no control "
+                              "characters (a multi-line value is set by the operator)")
+
+
+def _env_send(project: str, target: str, action: str, **fields) -> dict:
+    ans = _send(_req("env", project=project, target=target, action=action, **fields), True)
+    if not ans.get("ok"):
+        raise ClientError(f"refused: {ans.get('error')}")
+    return ans
+
+
+def _env_chunks(values: dict[str, str]) -> list[dict[str, str]]:
+    """Split values into requests that each fit MAX_REQUEST (each is staged whole)."""
+    from .proto import MAX_REQUEST
+    out, cur = [], {}
+    base = len(json.dumps(_req("env", project="p" * 31, target="t" * 31, action="set",
+                               values={}, part=True)).encode())
+
+    def size(d):
+        return base + len(json.dumps(d).encode())
+    for n, v in sorted(values.items()):
+        if size({n: v}) > MAX_REQUEST:
+            raise ClientError(f"{n}: too large to send in one request (as JSON it is over "
+                              f"{MAX_REQUEST} bytes); the operator sets it on the host")
+        trial = {**cur, n: v}
+        if cur and size(trial) > MAX_REQUEST:
+            out.append(cur)
+            trial = {n: v}
+        cur = trial
+    if cur:
+        out.append(cur)
+    return out
+
+
+def cmd_env(a) -> int:
+    """A target's own env, set from this box (docs/PLAN-box-env.md). Values come from stdin
+    (not echoed on a terminal) or an env file, never the command line; the host stages them
+    and they go live with a release the owner approves. No command reads a value back."""
+    p, t = a.project, a.target
+    if a.action in ("list", "apply") and (a.names or a.file):
+        raise ClientError(f"huta env {a.action} <project> <target>")
+    if a.action == "list":
+        return _show(_env_send(p, t, "list"))
+    if a.action == "apply":
+        return _show(_env_send(p, t, "apply"))
+    if a.action == "discard":
+        return _show(_env_send(p, t, "discard", **({"names": a.names} if a.names else {})))
+    if a.action == "rm":
+        if not a.names or a.file:
+            raise ClientError("huta env rm <project> <target> NAME…")
+        _show(_env_send(p, t, "rm", names=a.names))
+        return _show(_env_send(p, t, "apply")) if a.apply else 0
+    if a.action == "set":
+        if not a.names or a.file:
+            raise ClientError("huta env set <project> <target> NAME…; values come from stdin, "
+                              "one line each in the same order")
+        if sys.stdin.isatty():
+            import getpass
+            values = {n: getpass.getpass(f"{n} (not echoed): ") for n in a.names}
+        else:
+            lines = sys.stdin.read().split("\n")
+            if lines and lines[-1] == "":
+                lines.pop()
+            if len(lines) != len(a.names):
+                raise ClientError(f"{len(a.names)} names but {len(lines)} lines on stdin")
+            values = dict(zip(a.names, lines))
+        if len(set(a.names)) != len(a.names):
+            raise ClientError("a name is given twice")
+        apply = a.apply
+    else:   # import
+        if not a.file:
+            raise ClientError("huta env import <project> <target> --from <env file> [NAME…]")
+        env = _strict_env(a.file)
+        missing = [n for n in a.names if n not in env]
+        if missing:
+            raise ClientError(f"not in {a.file}: {', '.join(missing)}")
+        values = {n: env[n] for n in (a.names or env)}
+        if not values:
+            raise ClientError(f"no variables in {a.file}")
+        apply = not a.no_apply
+    _env_values_ok(values)
+    chunks = _env_chunks(values)
+    if len(chunks) > 1:
+        # The whole batch is checked first (names, caps), so a refusal can't come halfway.
+        _env_send(p, t, "check", batch={n: len(v.encode()) for n, v in values.items()})
+    for c in chunks:
+        # A part of a checked batch: the host checks the caps on the whole batch (done), not
+        # on what a part leaves in between.
+        _show(_env_send(p, t, "set", values=c, **({"part": True} if len(chunks) > 1 else {})))
+    return _show(_env_send(p, t, "apply")) if apply else 0
 
 
 def cmd_secret(a) -> int:
@@ -865,6 +995,14 @@ def main(argv=None) -> int:
     s.add_argument("action", choices=["set", "import"]); s.add_argument("project")
     s.add_argument("names", nargs="+"); s.add_argument("--from", dest="file")
     s.set_defaults(f=cmd_secret)
+    s = sub.add_parser("env", help="a target's own env: set|import|rm|discard|list|apply; "
+                                   "values go live with a release the owner approves")
+    s.add_argument("action", choices=["set", "import", "rm", "discard", "list", "apply"])
+    s.add_argument("project"); s.add_argument("target"); s.add_argument("names", nargs="*")
+    s.add_argument("--from", dest="file")
+    s.add_argument("--apply", action="store_true", help="set, rm: plan the live release now")
+    s.add_argument("--no-apply", action="store_true", help="import: stage only")
+    s.set_defaults(f=cmd_env)
     s = sub.add_parser("snapshot", help="a sanitized copy of a target's data, sent after the owner approves it")
     s.add_argument("action", choices=["request", "list", "status", "get", "rm"])
     s.add_argument("project"); s.add_argument("target")

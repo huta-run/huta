@@ -72,6 +72,13 @@ Submit again; the new plan is made against the current values.
 of a target that uses it, once the owner approves that release; the plan lists it. You can't
 read a value back.
 
+**Can I add a variable the registry doesn't list?** For one target's web container, yes:
+`huta env set <project> <target> NAME --apply` (value on stdin) or `huta env import <project>
+<target> --from <file>`. The owner approves it with one tap; the plan shows names only. Refused
+names (`… the host registry already uses it`, `… huta sets it`, `reserved`) need the operator
+or another name. `box env of myapp/prod: box_env is off for this target`: the operator turned
+it off; ask them.
+
 **`ConfigError: app.toml: smoke[0]: …`**: a check has a wrong key or value: `path` must start
 with `/`, `status` is an int, `headers`/`request_headers` are tables of one-line strings,
 `headers_absent` is a list of header names, and

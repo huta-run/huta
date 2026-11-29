@@ -32,6 +32,13 @@ declare needs, the operator grants them.
   the new ones staged again. While it runs, the project's jobs already read the new values.
 - A box sends one line (up to 8192 characters, no control characters). A multi-line secret,
   such as a PEM key, is set by the operator on the host.
+- **A target's own env, without the operator** (box env): `huta env set|import <project>
+  <target>` stages variables the registry doesn't list, for that one target; they go live
+  with the next release of it the owner approves (`huta env apply` plans one from the live
+  release), and only its public component gets them (not jobs, `[migrate]` or other
+  components). Names the registry or huta already use are refused. Good for a page password
+  that changes often or a set of settings at project start; a value shared by several targets
+  or given to a job is still a registry secret. See [commands](commands.md).
 - Never pass a value as a command-line argument or paste it into chat: pipe it in
   (`printf %s "$VALUE" | huta secret set …`) or point `--from` at a file that is not in the repo.
 - A secret only a job needs (a chat token for a watcher, say) goes in `job_secrets` for that
@@ -49,8 +56,10 @@ declare needs, the operator grants them.
   rules limit where, not what.
 
 **Ask the operator for:** each variable name and whether it is secret (they add names to the
-registry). Values: send them yourself with `huta secret set` when you have them, or the
-operator sets them on the host. Never in chat, the repo or a commit.
+registry) when a job, `[migrate]`, a non-public component or several targets need it; one
+target's own variables you can set yourself with `huta env`. Values: send them yourself with
+`huta secret set` / `huta env set` when you have them, or the operator sets them on the host.
+Never in chat, the repo or a commit.
 
 ## Monitoring
 
