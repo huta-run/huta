@@ -827,8 +827,9 @@ stream); `list`, `status` and `rm` work.
 **Secrets from a box.** Op `secret` {project, name, value} (both transports; the value is one
 line of 1..8192 characters with no control characters, so line-by-line job-log redaction
 catches it; multi-line secrets are set by the operator; never quoted in an error). The box must
-be in the project's `boxes`, and the name must already be in the registry (`secrets` or
-`job_secrets` of any target): a box can't add names, read values or reach other projects. The
+be in the project's `boxes`, and the name must already be in the registry (in any target's
+`secrets`, `job_secrets`, `migrate_secrets`, a component's `secrets` or the gateway header:
+`cli.secret_names`): a box can't add names, read values or reach other projects. The
 host writes the value root-only to `secrets/<p>/.staged/<NAME>` (unique `O_EXCL|O_NOFOLLOW`
 temp file, rename, directory fsync; over pull the client writes the request 0600 and removes
 it if the host never claims it) and records an event with the box but not the value. Nothing
@@ -866,6 +867,11 @@ it again.
   before a crash during approval); left alone while the release is still `approved` or
   `running` until its own target's `reconcile` decides it. A crash between keeping the old
   value and the rename is told apart by inode, so the old value is never staged as new.
+  Every other path that runs `reconcile` and then starts containers or a job (`huta
+  start/restart`, `backup`, a job run, approving a plan that is not a release, a Postgres
+  upgrade) settles the journal too (`settle_due`), so nothing starts with the values of a
+  release that never went live. It takes the secrets lock only when a release in the journal
+  has an outcome, so it never waits for another target's release that is still running.
 - A project's secrets are shared by its targets: a value applied by one target's release
   reaches the other targets' jobs at their next run (the plan says so), and their pending
   plans can no longer be approved.
@@ -883,7 +889,11 @@ it again.
 - A live value that is replaced or removed (`huta secret set/import/rm`, an approved release's
   apply, a revert) is first hard-linked into `secrets/.retired/<p>.<NAME>.<unix time>.<rand>`
   (`runtime.retire`); `cfg.redact` keeps those as needles for 30 days, then they are deleted.
-  These were live, so a box didn't choose them.
+- **Known limit:** a value a box sent becomes a live value, and so a needle, once the owner
+  approves the release that applies it, and stays one for 30 days after it is retired. A box
+  that got such a value approved can blank out text that contains it in later plans and
+  events. Planned: values a box sends for names of its own (`docs/PLAN-box-env.md`) never enter
+  the global redactor.
 
 **Client updates.** Every answer carries `"huta": "<host revision>"` (`/opt/huta/REVISION`). The
 client records its own in `~/.local/lib/huta-client/REVISION` (written by `install-client.sh`).

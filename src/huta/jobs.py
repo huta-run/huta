@@ -139,6 +139,10 @@ def run_job(platform: Platform, project: Project, t: Target, name: str, st, log)
             raise ConfigError("a data import was interrupted: no job runs until it completes")
         # An interrupted release is finished first, so a job never runs next to its writer.
         reconcile(platform, st, project, t, log)
+        # …and its secret values settled, so a job never reads values of a release that
+        # never went live.
+        from .cli import settle_due
+        settle_due(platform, st, project)
         live = st.live(project.name, t.name)
         if not live:
             raise ConfigError(f"{project.name}/{t.name}: nothing is live")

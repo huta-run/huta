@@ -222,6 +222,7 @@ def _approve_plan(platform, registry, st, pid: str, via: str, confirmed: bool = 
             raise ConfigError("plan expired; make it again")
         # An interrupted release is finished first: a plan must never overwrite its phase.
         recipe.reconcile(platform, st, project, t, say)
+        settle_due(platform, st, project)
         if r["kind"] == "restore":
             return _approve_restore(platform, st, project, t, pid, plan, via, confirmed)
         if r["kind"] == "postgres":
@@ -653,17 +654,35 @@ def _settle(platform, st, project, rid: str, outcome: str) -> None:
         say(f"secrets: {', '.join(back)} back to their old values (the new ones are staged again)")
 
 
-def settle_journal(platform, st, project) -> None:
-    """Finish secret applies a crashed process left behind, once their release has an outcome.
-    The caller holds the project's secrets lock, so no apply is in progress; a release still
-    approved or running is left until its own target's reconcile decides it."""
+def _due(st, platform, project) -> list[tuple[str, str]]:
+    """The journal's releases that have an outcome, with it: what settle_journal finishes."""
+    out = []
     for rid in sorted(R.pending_journal(platform, project.name)):
         try:
             state = st.release(rid)["state"]
         except KeyError:
             state = S.NOTHING_ACTIVATED          # no such release: never went live
         if state in _KEEP or state in _REVERT:
-            _settle(platform, st, project, rid, state)
+            out.append((rid, state))
+    return out
+
+
+def settle_journal(platform, st, project) -> None:
+    """Finish secret applies a crashed process left behind, once their release has an outcome.
+    The caller holds the project's secrets lock, so no apply is in progress; a release still
+    approved or running is left until its own target's reconcile decides it."""
+    for rid, state in _due(st, platform, project):
+        _settle(platform, st, project, rid, state)
+
+
+def settle_due(platform, st, project, wait: float = 300) -> None:
+    """For a caller that ran reconcile without the secrets lock and is about to start
+    containers or a job: settle the journal first, so nothing starts with the values of a
+    release that never went live. Takes the secrets lock only when something is due, so it
+    doesn't wait for another target's release that is still running."""
+    if _due(st, platform, project):
+        with st.lock(project.name, R.SECRETS_LOCK, wait=wait):
+            settle_journal(platform, st, project)
 
 
 def cmd_show(a):
@@ -829,10 +848,12 @@ def _approve_pg_upgrade(platform, st, project, t, pid, plan, via) -> int:
         st.plan_transition(pid, S.APPROVED, "failed", f"{type(e).__name__}: {e}")
         tell(platform, st, pid)
         recipe.reconcile(platform, st, project, t, say)     # the app comes back
+        settle_due(platform, st, project)
         raise
     st.plan_transition(pid, S.APPROVED, "applied", "postgres upgraded")
     tell(platform, st, pid)
     recipe.reconcile(platform, st, project, t, say)         # the app starts again
+    settle_due(platform, st, project)
     say("outcome: applied")
     return 0
 
@@ -2010,6 +2031,7 @@ def cmd_backup(a):
     t = target_of(project, a.target)
     with st.lock(project.name, t.name, wait=1800):
         recipe.reconcile(platform, st, project, t, say)   # an interrupted release first
+        settle_due(platform, st, project)
         from . import pg as PG
         try:
             if t.data:
@@ -2152,6 +2174,7 @@ def cmd_start(a):
             raise ConfigError("a data import was interrupted: run huta data import again first")
         recipe.stopped_marker(platform, t).unlink(missing_ok=True)
         recipe.reconcile(platform, st, project, t, say)   # an interrupted release first
+        settle_due(platform, st, project)                 # its values, before containers start
         live = st.live(project.name, t.name)
         if not live:
             raise ConfigError("nothing is live")
