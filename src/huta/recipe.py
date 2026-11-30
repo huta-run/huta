@@ -591,7 +591,9 @@ KNOWN_STAGES = {None, "switching", "checks",
                 "external",                   # DESIGN-v2 §5: publishing to Cloudflare
                 "workers",                    # DESIGN-v2 §3: worker handoff after the switch
                 "data-op"}                    # docs/PLAN-data-files.md D3: an approved delete
-                                              # or its undo (dataop.settle finishes it)
+                                              # or its undo; D4: a [[maint]] run (op maint) or
+                                              # its undo (op maint-undo); dataop.settle and
+                                              # maint.settle finish them
 
 
 def _phase_get(platform: Platform, t: Target) -> dict | None:
@@ -733,7 +735,10 @@ def _reconcile(platform: Platform, st: S.Store, project: Project, t: Target, log
         # An approved delete outside the cleanable directories (or its undo) was interrupted:
         # never resumed. Before its first unlink the partial undo copy goes and the plan is
         # failed; after, needs-human (the undo copy holds every matched file); once deleted,
-        # applied. The routed slot starts below, as after any interruption.
+        # applied. The routed slot starts below, as after any interruption. A [[maint]] run
+        # (op maint, maint.settle): before its container, failed; with it started and no exit
+        # recorded, the container is killed and the run is needs-human with the target left
+        # stopped (its stopped marker); with the exit recorded, applied. Never run again.
         from . import dataop as DO
         DO.settle(platform, st, project, t, ph0, log)
     # Plans (not releases) of this target that were approved but never recorded an outcome: the
@@ -748,6 +753,12 @@ def _reconcile(platform: Platform, st: S.Store, project: Project, t: Target, log
         if p["kind"] == "data-rm":
             from . import dataop as DO
             DO.settle_approved(platform, st, project, t, p["id"], log)
+            continue
+        if p["kind"] == "maint":
+            # A [[maint]] run (docs/PLAN-data-files.md, D4): left to its unit while it holds
+            # the run lock; else it never got as far as its phase, so nothing ran.
+            from . import maint as M
+            M.settle_approved(platform, st, project, t, p["id"], log)
             continue
         done = p["kind"] == "restore" and st.db.execute(
             "SELECT 1 FROM events WHERE release_id=? AND kind='restored'", (p["id"],)).fetchone()
@@ -1164,8 +1175,11 @@ def prune_restore_points(platform: Platform, st: S.Store, t: Target, log) -> Non
     keep = max(2, t.keep_releases)
     rows = st.db.execute("SELECT id FROM restore_points WHERE project=? AND target=? AND"
                          " state='kept' ORDER BY created DESC", (t.project, t.name)).fetchall()
+    # A [[maint]]'s recovery point is not a release's: the maint sweep drops it after 7 days
+    # (docs/PLAN-data-files.md, D4), and it never pushes a release's point out.
     rows = st.db.execute("SELECT id, kind FROM restore_points WHERE project=? AND target=? AND"
-                         " state='kept' ORDER BY created DESC", (t.project, t.name)).fetchall()
+                         " state='kept' AND kind != 'maint' ORDER BY created DESC",
+                         (t.project, t.name)).fetchall()
     for r in rows[keep:]:
         try:
             D.drop_pin(platform, PG.volume_target(t) if r["kind"] == "postgres" else t, r["id"])

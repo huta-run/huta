@@ -424,7 +424,7 @@ class FakeHost:
             return "changed"
         return "fp-" + Path(path).name
 
-    def restore_pin(self, platform, project, t, path, fp, log):
+    def restore_pin(self, platform, project, t, path, fp, log, checksum=False):
         if fp != self.fingerprint(path):
             raise data.DataError("restore point changed")
         v = self._load("data")
@@ -462,7 +462,7 @@ class FakeHost:
 
     # ------------------------------------------------------------ data volume
 
-    def copy_consistent(self, platform, t, log, quiet=False):
+    def copy_consistent(self, platform, t, log, quiet=False, checksum=False):
         v = self._load("data")
         e = v.setdefault(f"{t.project}/{t.name}", {"writes": [], "copy": None, "overlaps": []})
         e["copy"] = list(e["writes"])

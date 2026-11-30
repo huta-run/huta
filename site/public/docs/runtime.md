@@ -171,6 +171,43 @@ So write the app for that:
   a cleanup running at that moment may already be inside it. Build it outside, or move single
   files (a file is removed by its name, so once moved it is safe).
 
+### Maint
+
+`[[maint]]` ([Contract](contract.md#maint)) declares maintenance commands a dev box may run
+by name on the **live** data volume: `huta maint <project> <target> <name>`, with no tap (the
+owner approved them with the release that lists them). Each run:
+
+- **stops the site** first: every container of the target, also on a target whose data allows
+  two writers. Visitors get a 502 until it ends. A target the operator stopped stays stopped;
+- **pins a copy** of the volume (one rsync pass while nothing writes, then hard links), kept 7
+  days as the run's recovery point (`huta data undo <id>`, the operator's). The copy uses the
+  host's backup disk like a backup does;
+- runs **one container**, `huta-maint_<project>_<target>`, in the **live** release's image (the
+  component's; by default the public one): `cmd[0]` replaces the image's `ENTRYPOINT` and the
+  rest of `cmd` are its arguments; the image's `HEALTHCHECK` is off; the project's uid,
+  read-only root, `/tmp` tmpfs (`limits.tmp`), no capabilities, no new privileges, the
+  target's memory, CPU and process limits;
+- **no network** (`--network none`: no DNS, no egress proxy, no other container, no database
+  server) and **no secrets**: the environment is only the registry's non-secret `env`,
+  `RELEASE_SHA`, `HUTA_PROJECT`, `HUTA_TARGET` and `HUTA_MAINT` (the entry's name). No secret,
+  no `job_secrets`, no box env values, no `DATABASE_URL`, no monitoring DSNs;
+- the live volume is mounted **read-write** at the component's data path; the files are the
+  app's own (same uid), as the app left them;
+- at most the entry's `timeout` (default 10 minutes, at most 30). Its stdout and stderr go
+  through the log gate and are kept on the host for 24 hours (the box sees them only with the
+  registry's `data.output = true`); Docker keeps no log of it;
+- when the command **exits by itself** (any exit code) and the host has confirmed the
+  container is gone, the site starts again. When it **hits its timeout** (or huta stops while
+  it runs, or its end can't be confirmed), the container is killed, the run is
+  `needs-human` and the site **stays stopped** until the operator runs `huta start` (keep what
+  it did) or `huta data undo <id>` (the copy back). So write it to survive being killed: new
+  files beside the old, `rename` into place, transactions.
+
+Above 98 % of the blocks a run is refused unless the entry's `room` (default 5 % of the volume)
+fits the free space; above 98 % of the inodes, unless `room = "0"`. Boxes may start `data.maint_per_day` runs per target in 24 hours (default 12),
+failures included. How to write a good one: [A full data
+volume](data.md#writing-a-good-maint).
+
 ### Postgres
 
 With `state.kind = "postgres"` (and `postgres = { … }` granted in the registry), every component

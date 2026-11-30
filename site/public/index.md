@@ -183,6 +183,9 @@ does not exist yet.
 - [x] Freeing room from a box in the directories `app.toml` declares `cleanable` (`huta data
   rm|prune`, no tap, the owner told); elsewhere in the volume, a plan the owner approves with
   one tap, the files copied aside first (`huta data undo` for 7 days)
+- [x] The repo's own maintenance code on the live data volume (`[[maint]]`, `huta maint`): no
+  tap (the owner approved the command with the release), the site stopped meanwhile, a copy
+  pinned first, no network or secrets
 - [x] Caddy as the edge with generated vhosts, Cloudflare Origin CA certificates, per-host SSL
   rules
 - [x] Crash recovery with `huta reconcile`; rollback as an approved plan

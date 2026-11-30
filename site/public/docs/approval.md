@@ -215,6 +215,26 @@ HTML-escaped.
   starts or the outcome is written) still ends `applied`, marked `(finished by reconcile)`.
   The unit checks the plan, the box and its transport once more before it stops the site.
 
+## Maint commands in a release
+
+A release whose `app.toml` adds or changes a `[[maint]]` ([Contract](contract.md#maint)) lists
+each one in its plan on a 🛠 line with the whole command, shell-quoted (control and bidi
+characters as `\u…`), and a digest, so two different commands never look alike even when the
+Telegram message has to be cut:
+
+```
+🛠 maint compact (new, dad5d37709c8): a box may run it on the live data at any time, without a tap; the site stops while it runs. Runs node scripts/compact.js --older-than 30d; at most 10 min, needs 200.0 MiB free; no network, no secrets; a copy is pinned first (undo for 7 days)
+```
+
+A removed one shows `🛠 maint compact removed`. Such a plan is `infra`: it always waits for
+the owner's tap, and an offered one-tap ↩️ rollback never covers it. **This tap is the only
+approval the command gets**: once that release is live, a granted box runs it on the live data
+whenever it likes (`huta maint`), up to the registry's `data.maint_per_day`, with no further
+message to approve. So read the command as you would a migration. Each run then sends the owner
+a plain notice (`🛠 maint compact on shop/prod (box dev, run 92fa18ca): applied: …`); a run cut
+off at its timeout sends `⚠️ 🛠 maint … needs a human: …; the site stays STOPPED`, with the two
+ways on (`huta start <p> <t>` or `huta data undo <id>`).
+
 ## Notifications
 
 Configured by the operator, all available:

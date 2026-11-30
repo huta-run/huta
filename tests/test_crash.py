@@ -933,3 +933,189 @@ class DataDeleteCrash(unittest.TestCase):
                     self.assertEqual(f.contents(), before, f"{where}: undo again")
                 finally:
                     stack.close()
+
+
+class MaintCrash(unittest.TestCase):
+    """A [[maint]] run (docs/PLAN-data-files.md, D4), killed after every durable step of its
+    unit: the phase records, each container stopped, the quiet copy, the pin and its row, the
+    container started, its write, its exit, the stored output, each container started, the
+    stopped marker, the run's outcome. Then reconcile (twice), and the invariants: the run is
+    never left approved, no phase is left, the maint container is gone, a recovery point
+    existed before the container started, the target's containers are stopped only when the
+    run is needs-human (with its stopped marker), a failed run changed nothing, and `huta data
+    undo` then gives the data back as it was and starts the site. Timeout runs the same with a
+    command that never ends; MaintUndoCrash kills the undo."""
+
+    timeout = False
+
+    def fixture(self):
+        from contextlib import ExitStack
+        from unittest import mock
+        from huta import dataop as DO, maint as M
+        from tests.test_maint import MaintFixture
+        stack = ExitStack()
+        f = MaintFixture(stack, inline_children=True)
+        f.docker.timeout = self.timeout
+        host = f.h
+
+        def wrap(obj, name, label):
+            real = getattr(obj, name)
+
+            def g(*a, **k):
+                out = real(*a, **k)
+                host._op(label(a, out) if callable(label) else label)
+                return out
+            stack.enter_context(mock.patch.object(obj, name, g))
+        wrap(DO, "_write_new", lambda a, out: f"wrote {Path(a[0]).name}")
+        wrap(M, "_record_point", "recovery point recorded")
+        wrap(M, "_mark_stopped", "stopped marker written")
+        wrap(S.Store, "plan_transition", lambda a, out: f"plan {a[3]}")
+        return stack, f
+
+    def requested(self):
+        stack, f = self.fixture()
+        before = list(f.writes())
+        pid = f.maint()
+        return stack, f, pid, before
+
+    def run_unit(self, f, pid):
+        from huta import dataop as DO
+        st = f.h.store()
+        try:
+            DO.run_op(f.h.platform, f.registry, st, pid, lambda _m: None)
+        finally:
+            st.db.close()
+
+    def undo(self, f, pid):
+        from huta import dataop as DO
+        st = f.h.store()
+        try:
+            DO.undo(f.h.platform, f.registry, st, pid, lambda _m: None)
+        finally:
+            st.db.close()
+
+    def state(self, f, pid):
+        st = f.h.store()
+        try:
+            return st.plan_row(pid)["state"]
+        finally:
+            st.db.close()
+
+    def check(self, f, pid, before, where):
+        from huta import maint as M
+        state = self.state(f, pid)
+        self.assertIn(state, ("applied", "failed", NH), f"{where}: run left {state}")
+        self.assertIsNone(recipe._phase_get(f.h.platform, f.t), f"{where}: phase file left")
+        self.assertFalse(f.docker.present(), f"{where}: the maint container is left")
+        self.assertEqual(f.docker._load()["no_point"], [], f"{where}: ran without a point")
+        self.assertEqual(f.docker._load()["overlap"], [], f"{where}: the app ran beside maint")
+        marker = recipe.stopped_marker(f.h.platform, f.t)
+        if state == NH:
+            self.assertEqual(f.h.running(f.t), {}, f"{where}: needs-human but running")
+            self.assertEqual(marker.read_text(), M.marker_text(pid), f"{where}: marker")
+        else:
+            self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: the routed slot")
+            self.assertFalse(marker.exists(), f"{where}: stopped marker left")
+            for c in f.h.containers(f.t):
+                want = "unless-stopped" if c["labels"]["run.huta.slot"] == "a" else "no"
+                self.assertEqual(c["restart"], want, f"{where}: restart policy")
+        writes = f.writes()
+        if state == "failed":
+            self.assertNotIn("maint:compact", writes, f"{where}: a failed run ran")
+            self.assertEqual(writes[:len(before)], before, f"{where}: a failed run lost data")
+        if state == "applied":
+            self.assertIn("maint:compact", writes, f"{where}: applied but it never ran")
+        if self.timeout:
+            self.assertNotEqual(state, "applied", f"{where}: a timed-out run applied")
+
+    def clean_steps(self, fn):
+        stack, f, pid, before = self.requested()
+        try:
+            base = len(f.h.ops())
+            fn(f, pid)
+            return f.h.ops()[base:]
+        finally:
+            stack.close()
+
+    def test_clean_run(self):
+        steps = self.clean_steps(self.run_unit)
+        self.assertIn("maint container started", steps)
+        self.assertLess(steps.index("recovery point recorded"),
+                        steps.index("maint container started"))
+        if self.timeout:
+            self.assertEqual(steps[-2:], ["plan needs-human", "phase cleared"], steps)
+        else:
+            self.assertEqual(steps[-2:], ["plan applied", "phase cleared"], steps)
+
+    def test_crash_after_every_step(self):
+        steps = self.clean_steps(self.run_unit)
+        for k, step in shard(steps):
+            where = f"crash after step {k} ({step})"
+            with self.subTest(step=where):
+                stack, f, pid, before = self.requested()
+                try:
+                    base = len(f.h.ops())
+                    code, err = f.h.in_child(lambda: self.run_unit(f, pid), base + k)
+                    self.assertEqual(code, CRASH_EXIT, f"{where}: child ended early\n{err}")
+                    f.h.reconcile(f.project, f.t)
+                    self.check(f, pid, before, where)
+                    state = self.state(f, pid)
+                    f.h.reconcile(f.project, f.t)
+                    self.assertEqual(self.state(f, pid), state, f"{where}: second reconcile")
+                    self.check(f, pid, before, f"{where}, reconciled twice")
+                    if state in ("applied", NH):
+                        self.undo(f, pid)
+                        self.assertNotIn("maint:compact", f.writes(), f"{where}: undo")
+                        self.assertEqual(f.writes()[:len(before)], before, f"{where}: undo")
+                        self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: after undo")
+                finally:
+                    stack.close()
+
+
+class MaintTimeoutCrash(MaintCrash):
+    timeout = True
+
+
+class MaintUndoCrash(MaintCrash):
+    """`huta data undo` of an applied maint run, killed after each of its steps: reconcile
+    never starts a half-restored volume (the target stays stopped), and the undo run again
+    gives the data back and starts the site."""
+
+    def test_clean_run(self):
+        pass
+
+    def test_crash_after_every_step(self):
+        def ran_then(fn):
+            def go(f, pid):
+                self.run_unit(f, pid)
+                fn(f, pid)
+            return go
+        n_run = len(self.clean_steps(ran_then(lambda f, pid: None)))
+        steps = self.clean_steps(ran_then(self.undo))[n_run:]
+        self.assertIn("data restored from pin", steps)
+        stopping = next(i for i, x in enumerate(steps, 1) if x.startswith("docker stop"))
+        self.assertLess(steps.index("stopped marker written") + 1, stopping)
+        self.assertTrue(steps[steps.index("data restored from pin") - 1].startswith("phase"))
+        restored = steps.index("data restored from pin") + 1
+        for k, step in shard(steps):
+            where = f"undo: crash after step {k} ({step})"
+            with self.subTest(step=where):
+                stack, f, pid, before = self.requested()
+                try:
+                    self.run_unit(f, pid)
+                    base = len(f.h.ops())
+                    code, err = f.h.in_child(lambda: self.undo(f, pid), base + k)
+                    self.assertEqual(code, CRASH_EXIT, f"{where}: child ended early\n{err}")
+                    f.h.reconcile(f.project, f.t)
+                    self.assertIsNone(recipe._phase_get(f.h.platform, f.t), f"{where}: phase")
+                    self.assertEqual(self.state(f, pid), "applied", where)
+                    if f.h.running(f.t):
+                        # The site serves only if the undo died before its restoring phase
+                        # (nothing restored) or after the restore was complete.
+                        self.assertTrue(k < restored - 1 or k >= restored, f"{where}: serves a "
+                                        "volume the undo may have half restored")
+                    self.undo(f, pid)                       # run again: always allowed
+                    self.assertNotIn("maint:compact", f.writes(), f"{where}: undo again")
+                    self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: after undo")
+                finally:
+                    stack.close()

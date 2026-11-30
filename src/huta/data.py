@@ -200,9 +200,21 @@ def browse(t: Target) -> str:
 
 
 def maint(t: Target) -> bool:
-    """Whether boxes may rm/prune in the live release's cleanable directories (registry
-    data.maint, default true; D4 adds [[maint]] runs to it)."""
+    """Whether boxes may rm/prune in the live release's cleanable directories and start the
+    live release's [[maint]] (registry data.maint, default true; docs/PLAN-data-files.md D2, D4)."""
     return bool((t.data or {}).get("maint", True))
+
+
+def maint_per_day(t: Target) -> int:
+    """[[maint]] runs boxes may start in 24 hours, failures included (registry
+    data.maint_per_day, default 12)."""
+    return int((t.data or {}).get("maint_per_day", 12))
+
+
+def output(t: Target) -> bool:
+    """Whether a [[maint]] run's output (through the log gate) reaches the box (registry
+    data.output, default false: it stays on the host for the operator)."""
+    return bool((t.data or {}).get("output", False))
 
 
 def rm(t: Target) -> bool:
@@ -255,7 +267,8 @@ def thaw(where: Path) -> None:
     subprocess.run(["fsfreeze", "-u", str(where)], capture_output=True, timeout=30, cwd="/")
 
 
-def copy_consistent(platform: Platform, t: Target, log, quiet: bool = False) -> Path:
+def copy_consistent(platform: Platform, t: Target, log, quiet: bool = False,
+                    checksum: bool = False) -> Path:
     """A new backup generation of the volume, published only when complete:
 
       next/      built here: hard links to current/ for unchanged files (--link-dest), one rsync
@@ -266,6 +279,9 @@ def copy_consistent(platform: Platform, t: Target, log, quiet: bool = False) -> 
 
     A transient systemd timer thaws the volume after 90 s even if huta dies while it is frozen.
     quiet=True: nothing writes (the release stopped the old slot), so one pass, no freeze.
+    checksum=True (a [[maint]]'s recovery copy): that pass compares content, not size and
+    mtime, so a file changed in place with the same size and mtime is never hard-linked from
+    current/ (it costs a read of every file; the regular backups keep their two passes).
     Symlinks are copied as links, devices and specials are skipped, the copy never leaves the
     volume (--one-file-system). Returns current/."""
     if not platform.backup:
@@ -299,7 +315,8 @@ def copy_consistent(platform: Platform, t: Target, log, quiet: bool = False) -> 
     nxt.mkdir(mode=0o700)
     link = [f"--link-dest={cur}"] if cur.is_dir() else []
     t0 = time.monotonic()
-    _run([*RSYNC, *link, f"{where}/", f"{nxt}/"], timeout=6 * 3600)
+    _run([*RSYNC, *link, *(["--checksum"] if checksum else []), f"{where}/", f"{nxt}/"],
+         timeout=6 * 3600)
     if quiet:
         return _publish(base, nxt, t, t0, 0.0, log)
     loop_device(where)          # freeze only what is really this target's loop mount
@@ -451,9 +468,11 @@ def pin_copy(platform: Platform, t: Target, rid: str) -> tuple[Path, str]:
     return dst, fingerprint(dst)
 
 
-def restore_pin(platform: Platform, project: Project, t: Target, path: Path, fp: str, log) -> None:
+def restore_pin(platform: Platform, project: Project, t: Target, path: Path, fp: str, log,
+                checksum: bool = False) -> None:
     """Put a pinned copy back onto the volume (nothing may run), if it is still what was
-    pinned."""
+    pinned. checksum=True (a [[maint]]'s undo) compares content, so a file changed with the
+    same size and mtime is put back too."""
     if path.parent != pins_dir(platform, t) or not PIN_RE.fullmatch(path.name) \
             or not path.is_dir() or path.is_symlink():
         raise DataError(f"{path} is not one of this target's restore points")
@@ -462,7 +481,8 @@ def restore_pin(platform: Platform, project: Project, t: Target, path: Path, fp:
     _img, where = data_paths(platform, t)
     if not mounted(where):
         raise DataError(f"{where} is not mounted")
-    _run([*RSYNC, f"{path}/", f"{where}/"], timeout=6 * 3600)
+    _run([*RSYNC, *(["--checksum"] if checksum else []), f"{path}/", f"{where}/"],
+         timeout=6 * 3600)
     os.chown(where, project.uid, project.uid)
     os.chmod(where, 0o700)
     log(f"data restored from restore point {path.name}")

@@ -1076,10 +1076,11 @@ def load_project(name: str, etc: Path = ETC) -> Project:
         if data is not None:
             if not isinstance(data, dict) \
                     or set(data) - {"size", "backup", "concurrent", "browse", "warn", "maint",
-                                    "rm"}:
+                                    "rm", "maint_per_day", "output"}:
                 raise ConfigError(f"{tw}: data = {{ size = \"2g\", backup = \"daily\", "
                                   "concurrent = false, browse = \"dirs\", warn = 85, "
-                                  "maint = true, rm = true }")
+                                  "maint = true, rm = true, maint_per_day = 12, "
+                                  "output = false }")
             if not isinstance(data.get("concurrent", False), bool):
                 raise ConfigError(f"{tw}: data.concurrent must be true or false")
             nbytes = size_bytes(data.get("size", ""), f"{tw} data.size", 64 << 20, 512 << 30)
@@ -1100,6 +1101,12 @@ def load_project(name: str, etc: Path = ETC) -> Project:
             rm = data.get("rm", True)
             if not isinstance(rm, bool):
                 raise ConfigError(f"{tw}: data.rm must be true or false")
+            per_day = data.get("maint_per_day", 12)
+            if type(per_day) is not int or not 1 <= per_day <= 100:
+                raise ConfigError(f"{tw}: data.maint_per_day must be a whole number, 1..100")
+            output = data.get("output", False)
+            if not isinstance(output, bool):
+                raise ConfigError(f"{tw}: data.output must be true or false")
             data = {"size": data["size"].lower(), "bytes": nbytes, "backup": backup,
                     "concurrent": bool(data.get("concurrent", False))}
             # Only a key away from its default is kept: the plan's `effective` holds this
@@ -1115,6 +1122,12 @@ def load_project(name: str, etc: Path = ETC) -> Project:
                 data["maint"] = False      # boxes may not rm/prune in cleanable dirs
             if not rm:
                 data["rm"] = False         # boxes may not ask for deletes outside them
+            # D4: [[maint]] runs a box may start per day (failures included), and whether a
+            # run's output (through the log gate) reaches the box or stays on the host.
+            if per_day != 12:
+                data["maint_per_day"] = per_day
+            if output:
+                data["output"] = True
         adopt = t.get("adopt", "")
         if adopt and (not isinstance(adopt, str)
                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.caddy", adopt)):
@@ -1284,7 +1297,8 @@ def zone_for(host: str, platform: Platform) -> str:
 
 
 APP_KEYS = {"schema", "project", "order", "build", "images", "components", "state",
-            "preflight", "smoke", "jobs", "external", "diag", "migrate", "monitor", "snapshot"}
+            "preflight", "smoke", "jobs", "external", "diag", "migrate", "monitor", "snapshot",
+            "maint"}
 MONITOR_ENV = ("sentry", "matomo")
 COMPONENT_KEYS = {"image", "kind", "port", "health", "data", "concurrent_safe", "upstream_api",
                   "public", "cmd"}
@@ -1365,6 +1379,11 @@ def parse_app_toml(text: str, project: str) -> dict:
     d["smoke"] = _smoke(d.get("smoke", []))
     d["jobs"] = _jobs(d.get("jobs", []))
     d["diag"] = _diag(d.get("diag", []))
+    if "maint" in d:
+        # Only when given (and not empty): a manifest without [[maint]] parses exactly as before.
+        d["maint"] = _maint(d["maint"], comps, marked[0] if marked else http[0], st_kind)
+        if not d["maint"]:
+            del d["maint"]
     if "monitor" in d:
         d["monitor"] = _monitor_app(d["monitor"])
     if "snapshot" in d:
@@ -1744,6 +1763,69 @@ def _diag(items) -> list[dict]:
         if "component" in j:
             d["component"] = j["component"]       # only when set: v1 plans stay equal
         out.append(d)
+    return out
+
+
+MAX_MAINT = 10
+MAINT_TIMEOUT_MAX = 30 * 60
+
+
+def _maint(items, comps: dict, public: str, st_kind: str) -> list[dict]:
+    """[[maint]]: the repo's own maintenance commands a box may run by name on the LIVE data
+    volume, without a tap (huta maint; docs/PLAN-data-files.md, D4). The owner's tap on the
+    release that lists them is what allows them. Each: name, cmd (argv), timeout (default 10m,
+    at most 30m), room (free space it needs: a size, "0" for none; default 5 % of the volume,
+    resolved when it runs), component (default the public one; it must mount the data).
+    cmd[0] is a command name (looked up in the image's PATH) or an absolute path outside the
+    component's data path: the volume holds what the app wrote, never code a maint starts."""
+    import posixpath
+    if st_kind != "data":
+        raise ConfigError('app.toml: [[maint]] needs [state] kind = "data" (it runs on the '
+                          "target's data volume)")
+    if not isinstance(items, list) or len(items) > MAX_MAINT:
+        raise ConfigError(f"app.toml: [[maint]] is a list of at most {MAX_MAINT} entries")
+    out, names = [], set()
+    for i, j in enumerate(items):
+        w = f"app.toml: maint[{i}]"
+        if not isinstance(j, dict) or set(j) - {"name", "cmd", "timeout", "room", "component"}:
+            raise ConfigError(f"{w}: keys are name, cmd, timeout, room, component")
+        name = j.get("name")
+        if not isinstance(name, str) or not NAME_RE.match(name) or name in names:
+            raise ConfigError(f"{w}: name must be a unique lowercase name")
+        names.add(name)
+        w = f"app.toml: maint {name}"
+        comp = j.get("component", public)
+        if not isinstance(comp, str) or comp not in comps:
+            raise ConfigError(f"{w}: component must be one of {sorted(comps)}")
+        mnt = comps[comp].get("data")
+        if not mnt:
+            raise ConfigError(f"{w}: component {comp} mounts no data (components.{comp}.data); "
+                              "a maint runs on the data volume")
+        cmd = j.get("cmd")
+        if not isinstance(cmd, list) or not 1 <= len(cmd) <= 64 or not all(
+                isinstance(a, str) and 0 < len(a) <= 1024 and "\0" not in a for a in cmd):
+            raise ConfigError(f"{w}: cmd must be an argv list of 1..64 strings (no shell)")
+        first = cmd[0]
+        if "/" in first:
+            norm = posixpath.normpath(first)
+            data = mnt.rstrip("/")
+            if not first.startswith("/"):
+                raise ConfigError(f"{w}: cmd[0] {first!r} is relative; give a command name "
+                                  "(found in the image's PATH) or an absolute path")
+            if norm == data or norm.startswith(data + "/"):
+                raise ConfigError(f"{w}: cmd[0] {first!r} lies on the data volume ({mnt}); "
+                                  "a maint runs code from the image, never from the data")
+        timeout = duration_s(j.get("timeout", "10m"), f"{w}.timeout", MAINT_TIMEOUT_MAX)
+        m = {"name": name, "cmd": list(cmd), "timeout": timeout}
+        if "room" in j:
+            room = j["room"]
+            if room == "0":
+                m["room"] = 0
+            else:
+                m["room"] = size_bytes(room, f"{w}.room (\"0\" for none)", 1 << 20, 512 << 30)
+        if "component" in j:
+            m["component"] = comp          # only when set, as [[diag]]
+        out.append(m)
     return out
 
 

@@ -516,6 +516,9 @@ def run_op(platform: Platform, registry: dict, st, pid: str, log, finish: bool =
     unit's ExecStopPost): when the unit ended with the plan still approved or its phase still
     recorded, reconcile the target now (it settles the plan and starts the routed slot)."""
     row = st.plan_row(pid) if ID_RE.fullmatch(pid or "") else None
+    if row is not None and row["kind"] == "maint":
+        from . import maint as M            # a [[maint]] run's unit (D4)
+        return M.run_unit(platform, registry, st, pid, log, finish=finish)
     if row is None or row["kind"] != KIND:
         raise ConfigError(f"no data delete plan {pid}")
     project = registry[row["project"]]
@@ -799,6 +802,9 @@ def settle(platform: Platform, st, project: Project, t: Target, phase: dict, log
     The caller starts the routed slot (reconcile does, below this)."""
     pid = phase.get("rid", "")
     step = phase.get("step")
+    if phase.get("op") in ("maint", "maint-undo"):
+        from . import maint as M            # docs/PLAN-data-files.md, D4
+        return M.settle(platform, st, project, t, phase, log, why=why)
     if phase.get("op") == "undo":
         st.event("data-undo", f"{pid}: undo interrupted ({why or 'huta stopped'}); run huta "
                  f"data undo {pid} again (it skips what is back)", pid, project.name, t.name)
@@ -860,8 +866,11 @@ def undo(platform: Platform, registry: dict, st, pid: str, log) -> int:
     """`huta data undo <id>`: the copies back where nothing has their name now, the site
     stopped meanwhile; prints what was skipped."""
     row = st.plan_row(pid) if ID_RE.fullmatch(pid or "") else None
+    if row is not None and row["kind"] == "maint":
+        from . import maint as M            # a [[maint]] run: its recovery point back (D4)
+        return M.undo(platform, registry, st, pid, log)
     if row is None or row["kind"] != KIND:
-        raise ConfigError(f"no data delete plan {pid}")
+        raise ConfigError(f"no data delete plan or maint run {pid}")
     if row["state"] not in ("applied", S.NEEDS_HUMAN):
         raise ConfigError(f"plan {pid} is {row['state']}: nothing was deleted, nothing to undo")
     project = registry[row["project"]]
@@ -1007,6 +1016,8 @@ def runs_text(platform: Platform, st, project: Project, t: Target) -> str:
                      f"{e['msg'][:300]}")
     if not ev:
         lines.append("(none)")
+    from . import maint as M
+    lines += [""] + M.runs_lines(platform, st, project, t)
     return DU._fit("\n".join(lines))
 
 

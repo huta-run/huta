@@ -122,6 +122,7 @@ timeout = "10m"
 | `jobs` | array of tables | optional; at most 20 jobs (below) |
 | `diag` | array of tables | optional; at most 20 diagnostics (below) |
 | `snapshot` | array of tables | optional; 1..5 sanitize commands for data snapshots (below) |
+| `maint` | array of tables | optional; at most 10 maintenance commands a box may run on the live data volume (below) |
 | `monitor` | table | optional; `env`, the monitoring variables your app wants (below) |
 | `preflight` | array of tables | must be absent or empty (*planned*) |
 
@@ -417,6 +418,38 @@ check = ["node", "tools/sanitize.mjs", "--verify"]   # optional
 timeout = "10m"
 ```
 
+### `[[maint]]`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | required | `^[a-z][a-z0-9-]{0,30}$`, unique; at most 10 entries |
+| `cmd` | array of strings | required | the command (argv, no shell), 1..64 strings of at most 1024 characters, no NUL; `cmd[0]` is a command name (looked up in the image's `PATH`) or an absolute path that is not under the component's data path |
+| `timeout` | string | `"10m"` | `90s`, `10m`; at most `30m` |
+| `room` | string | 5 % of the volume | free space the command needs on the volume, `"200m"`, `"2g"`; `"0"` for none |
+| `component` | string | the public one | whose image and limits; it must mount the data (`data = "/data"`) |
+
+Only with `[state] kind = "data"`. The repo's own maintenance code (compress old logs, `VACUUM`
+a database, recompress images), run **on the live data volume** by name: `huta maint <project>
+<target> <name>` from a granted box, with no tap. huta stops every container of the target,
+pins a quiet copy of the volume as a recovery point (7 days), runs the command in the live
+release's image with its `ENTRYPOINT` replaced by `cmd[0]`, the app's uid, read-only root,
+`/tmp` tmpfs, the target's limits, the image's `HEALTHCHECK` off, **no network and no secrets** (env: the registry's
+non-secret `env`, `RELEASE_SHA`, `HUTA_PROJECT`, `HUTA_TARGET`, `HUTA_MAINT`), the live volume
+read-write at the component's data path, then starts the site again. A run that hits its
+timeout leaves the site stopped for the operator. Above 98 % of the blocks a run is refused
+unless `room` fits the free space, and above 98 % of the inodes unless `room = "0"`. Adding or changing one is shown in the release plan on its own 🛠 line
+with the whole argv, and such a release always needs the owner's tap (never one-tap). Absent,
+nothing in the plan changes. How to write one, the outcomes and the undo:
+[A full data volume](data.md#10-maint-the-repos-own-code-on-the-live-volume).
+
+```toml
+[[maint]]
+name = "compact"
+cmd = ["node", "scripts/compact.js", "--older-than", "30d"]
+timeout = "10m"                 # at most 30m
+room = "200m"                   # what it needs free while it runs; "0" for none
+```
+
 ### `[monitor]`
 
 | Key | Type | Default | Notes |
@@ -575,7 +608,7 @@ see each other: the box is the unit huta can tell apart.
 | `job_secrets` | table | `{}` | job name → secret names given **only** to that job's runs (not to the web container); names as for `secrets`, not also in `env` or `secrets` |
 | `egress` | `"none"` or array | `"none"` | entries `host:port`, `*.suffix:port`, `*:port` or a literal `ip:port` (`[v6]:port`) |
 | `upstreams` | array | `[]` | names defined in `huta.toml` `[upstreams.<name>]` |
-| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99), `maint` whether a box may `huta data rm|prune` in the live release's `cleanable` directories (default `true`; `false` refuses with "maint is off"), `rm` whether a box may ask the owner to delete elsewhere in the volume, each delete a plan with a copy aside and an undo (default `true`; `false` refuses with "deletes outside the cleanable directories are off") ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
+| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99), `maint` whether a box may `huta data rm|prune` in the live release's `cleanable` directories (default `true`; `false` refuses with "maint is off"), `rm` whether a box may ask the owner to delete elsewhere in the volume, each delete a plan with a copy aside and an undo (default `true`; `false` refuses with "deletes outside the cleanable directories are off"); `maint` also decides whether a box may run the live release's `[[maint]]`; `maint_per_day` the most `[[maint]]` runs boxes may start per target in 24 hours, failures included (1..100, default 12; the operator on the host is not counted); `output` whether a `[[maint]]` run's output (through the log gate) reaches the box (default `false`: the box gets the exit code, duration, free-space change and outcome, the output stays on the host for 24 hours) ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
 | `access_log` | bool | `true` | |
 | `crashes` | int | | the target's Bugsink project id (`huta crashes`); with `monitor.errors` huta uses this project instead of making one |
 | `monitor` | table | | `{ uptime, jobs, errors, analytics }` booleans: what huta wires the target into (needs `[monitoring]` in `huta.toml`; `errors` needs `[monitoring.bugsink]`, `jobs` `[monitoring.healthchecks]`; `jobs` is *planned*). With `errors`, a release that gets `SENTRY_DSN` may also reach the Bugsink host on 443 |

@@ -263,6 +263,7 @@
           <li>One-tap Deploy and Reject in Telegram, owner only; <code>huta approve</code> on the server always works</li>
           <li>Read-only debugging for agents: <code>status</code>, <code>log</code>, <code>jobs</code>, <code>logs</code>, <code>egress-log</code>, <code>traffic</code>, <code>crashes</code>, <code>diag</code>, <code>data du|ls</code></li>
           <li>Freeing room from a box in the directories <code>app.toml</code> declares cleanable: <code>huta data rm|prune</code>, no tap, the owner told; elsewhere in the volume, a plan the owner approves with one tap, the files copied aside first (<code>huta data undo</code> for 7 days)</li>
+          <li>The repo's own maintenance code on the live data volume (<code>[[maint]]</code>, <code>huta maint</code>): no tap, the site stopped meanwhile, a copy pinned first, no network or secrets</li>
           <li>Caddy as the edge with generated vhosts, Cloudflare Origin CA certificates</li>
           <li>Crash recovery with <code>huta reconcile</code>; rollback as an approved plan</li>
           <li>Several containers per target: a slot is the whole set, workers hand over after the switch</li>

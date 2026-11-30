@@ -330,7 +330,31 @@ id, when, state (`planned`, `approved`, `applied`, `failed`, `needs-human`, `rej
 `superseded`), the box, the request and its counts, then the outcome line (`deleted N files and
 M directories (… unlinked, free space +…); K changed and skipped, J missing; undo: huta data
 undo <id> (until …)`) and until when the undo copy is kept. Then the target's recent `data-rm`
-/ `data-prune` events (cleanable runs, dry runs and refusals). Read-only.
+/ `data-prune` events (cleanable runs, dry runs and refusals), then its `[[maint]]` runs with
+their outcomes. Read-only.
+
+### `huta maint <project> <target> [<name> [--wait] | --result <id>]`
+
+The live release's `[[maint]]` (request op `maint`; [Contract](contract.md#maint)):
+
+- `huta maint <p> <t>`: each entry with its argv, timeout and room; whether boxes may run them
+  (`data.maint`), how many of the day's runs are used (`data.maint_per_day`), whether output
+  reaches the box (`data.output`); then the recent runs with their outcomes. Read-only.
+- `huta maint <p> <t> <name>`: runs that entry **on the live data volume**, with no tap (the
+  owner approved the command with the release). The answer comes at once, with the run id;
+  the host then stops the site, pins a copy (undo for 7 days), runs the command without network
+  or secrets, and starts the site again. `--wait` polls every 10 s until the run ends and prints
+  its outcome (exit status 0 only for `applied`). Refused while the volume is above 98 % full
+  unless the entry's `room` fits the free space (above 98 % of its inodes unless `room = "0"`), above the day's cap, without `data.maint`,
+  while another data operation runs, a release or data operation was interrupted, or without
+  `[backup]` on the host.
+- `huta maint <p> <t> --result <id>`: one run's outcome: `applied` with the exit code, time and
+  free-space change, `failed` (nothing ran), `needs-human` (cut off; the site is stopped until
+  the operator decides) or still running. The output only where the operator set
+  `data.output = true`; otherwise it stays on the host. Exit status 0 only for `applied`.
+
+Writing one, the outcomes, the undo and every refusal: [A full data
+volume](data.md#10-maint-the-repos-own-code-on-the-live-volume).
 
 ### Services huta doesn't run (`legacy`)
 
@@ -564,9 +588,12 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
 | `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host` |
 | `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]` | the operator's delete: like a box's, but anywhere in the volume (no `cleanable` needed, no `data.maint`), still as the app's user, confined to the volume, never following a symlink, under the target and data locks. A cleanable directory named itself is emptied and kept; `prune ''` works on the whole volume (`lost+found` skipped; a path starting with `lost+found` is refused). A call may take 120 s (a box's: 20 s). Recorded as `data-rm` / `data-prune` with `host`; no `🧹` notice. No undo: `--dry-run` first. (A box's delete outside `cleanable` is a plan with an undo instead) |
-| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, and the recent rm/prune events |
-| `huta data undo <id>` | put a delete plan's files back (`applied` or `needs-human`): under the target and data locks, with every container of the target stopped, each file copied aside goes back where **nothing has that name now** (never replacing), with its mode (without setuid/setgid) and mtime, as the app's user; directories that are gone are made again. Prints what it put back and each path it skipped (`something has that name now`). Safe to run again. The copies are kept 7 days after the delete (`<backup dir>/<p>/<t>/undo/<id>/`), then the monitor tick removes them (event `data-undo`) |
-| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's unit runs (`--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome). Not for people |
+| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, the recent rm/prune events, and the maint runs |
+| `huta maint <project> <target> [NAME]` | as on dev: list the live release's `[[maint]]` and recent runs, or run one (the same checks, unit, copy and container; no grant, transport or day cap for the operator). Answers at once with the run id |
+| `huta data result <id>` | a maint run's outcome and its output (through the log gate; kept 24 hours, root-only, under `<state>/maint/<id>/`), whatever `data.output` says |
+| `huta data undo <id>` (a maint run) | put the whole volume back to the copy pinned before that run (`applied` or `needs-human`): under the target and data locks, the target marked stopped and its containers stopped, `restore_pin` of the run's recovery point comparing content (`rsync --checksum`), then the routed slot starts (unless `huta stop` had stopped it: the operator's stop marker is never replaced). Every write since the copy is lost. Interrupted once the restore began, the target stays stopped: run it again. The point is kept 7 days, then the monitor tick removes it (event `maint-undo`) |
+| `huta data undo <id>` (a delete plan) | put a delete plan's files back (`applied` or `needs-human`): under the target and data locks, with every container of the target stopped, each file copied aside goes back where **nothing has that name now** (never replacing), with its mode (without setuid/setgid) and mtime, as the app's user; directories that are gone are made again. Prints what it put back and each path it skipped (`something has that name now`). Safe to run again. The copies are kept 7 days after the delete (`<backup dir>/<p>/<t>/undo/<id>/`), then the monitor tick removes them (event `data-undo`) |
+| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's or a maint run's unit runs (`huta-dataop_<p>_<t>`; `--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome). Not for people |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |

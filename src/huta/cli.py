@@ -16,8 +16,11 @@
   huta data du|ls <project> <target> [DIR] [--depth N]   what fills the data volume
   huta data rm <project> <target> PATH… [--dry-run]       remove in the volume (as the app's user)
   huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]
-  huta data runs <project> <target>            delete plans outside cleanable, their outcomes
-  huta data undo <id>                          put an approved delete's files back (7 days)
+  huta data runs <project> <target>            delete plans and maint runs, their outcomes
+  huta data undo <id>                          put an approved delete's files back, or the
+                                               volume as it was before a maint run (7 days)
+  huta data result <id>                        a maint run's outcome and output (24 h)
+  huta maint <project> <target> [NAME]         the live release's [[maint]]; NAME: run one
   huta backup <project> <target>               consistent copy + ship (timer runs it too)
   huta job list|run <project> <target> [name]  scheduled jobs of the live release
   huta logs <project> <target> [--since 1h --grep … --slot live --job …]   redacted logs
@@ -437,6 +440,11 @@ def plan_release(platform, project, st, t, sha, image_id, tag, gh, note="", imag
                           cleanable(app))
     if line:
         changes.append(line)
+    # [[maint]] (docs/PLAN-data-files.md, D4): a box may run these on the live data without a
+    # tap, so each added or changed one is shown with its argv and makes the plan infra.
+    from . import maint as MT
+    changes += MT.plan_lines(MT.entries(json.loads(live_rel["app_toml"])) if live_rel else [],
+                             MT.entries(app))
     mon = eff.get("monitor")
     old_mon = (json.loads(live_rel["plan"]).get("effective") or {}).get("monitor") if live_rel else None
     if mon and mon != old_mon:
@@ -1495,6 +1503,21 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
         res = DU.read(platform, st, project, t, req["action"], req.get("dir", ""),
                       req.get("depth"), who=f"box {box} ({transport})")
         return {"ok": True, "text": res["text"], "at_least": res["at_least"]}
+    if op == "maint":
+        # [[maint]] of the live release (docs/PLAN-data-files.md, D4): list, run one (answered
+        # at once with the run id; its own unit does the work), or one run's outcome.
+        from . import maint as MT
+        if not t.data:
+            raise ConfigError(f"{project.name}/{t.name} has no data volume")
+        if "run" in req:
+            return {"ok": True, "text": MT.result_text(platform, st, project, t, req["run"],
+                                                       box=True),
+                    "state": st.plan_row(req["run"])["state"]}
+        if "maint" in req:
+            res = MT.request(platform, st, project, t, req["maint"], f"box {box} ({transport})",
+                             box=box, transport=transport)
+            return {"ok": True, "text": res["text"], "run": res["run"]}
+        return {"ok": True, "text": MT.list_text(platform, st, project, t, box=True)}
     if op in ("egress-log", "traffic", "crashes"):
         from . import observe as O
         if op == "egress-log":
@@ -2145,6 +2168,12 @@ def cmd_monitor(a):
             DO.sweep(platform, registry, st, log=say)
         except Exception as e:  # noqa: BLE001
             say(f"data delete sweep: {type(e).__name__}")
+        # Maint runs (D4): stale ones failed, outputs after 24 h, recovery points after 7 days.
+        from . import maint as MT
+        try:
+            MT.sweep(platform, registry, st, log=say)
+        except Exception as e:  # noqa: BLE001
+            say(f"maint sweep: {type(e).__name__}")
         return 0
     if not (a.project and a.target):
         raise ConfigError(f"huta monitor {a.action} <project> <target>")
@@ -2231,15 +2260,26 @@ def _nothing_runs(t) -> None:
 
 def cmd_data(a):
     from . import data as D
-    if a.action in ("undo", "run-op"):
-        # By plan id (docs/PLAN-data-files.md D3): undo is the operator's; run-op is what the
-        # approved plan's unit runs (and, with --finish, its ExecStopPost).
+    if a.action in ("undo", "run-op", "result"):
+        # By plan id (docs/PLAN-data-files.md D3, D4): undo is the operator's (a delete's files
+        # back, or the volume before a maint run); result is a maint run's outcome and output;
+        # run-op is what an approved delete's or a maint run's unit runs (and, with --finish,
+        # its ExecStopPost).
         from . import dataop as DO
         if not a.project or a.target or a.paths:
             raise ConfigError(f"huta data {a.action} <id>")
         platform, registry, st = ctx()
         if a.action == "undo":
             return DO.undo(platform, registry, st, a.project, say)
+        if a.action == "result":
+            from . import maint as MT
+            row = st.plan_row(a.project) if DO.ID_RE.fullmatch(a.project) else None
+            if row is None or row["kind"] != MT.KIND:
+                raise ConfigError(f"no maint run {a.project}")
+            project = registry[row["project"]]
+            say(MT.result_text(platform, st, project, project.targets[row["target"]],
+                               a.project, box=False))
+            return 0
         return DO.run_op(platform, registry, st, a.project, say,
                          finish=getattr(a, "finish", False))
     if getattr(a, "finish", False):
@@ -2313,7 +2353,8 @@ def cmd_data(a):
             if t.data["backup"] != "off":
                 say(f"backup: {D.backup(platform, t, st, say)}")
         else:
-            raise ConfigError("data status|ensure|import|export|du|ls|rm|prune|runs|undo")
+            raise ConfigError("data status|ensure|import|export|du|ls|rm|prune|runs|undo|"
+                              "result")
     return 0
 
 
@@ -2385,6 +2426,23 @@ def cmd_observe(a):
             res = O.crashes(platform, project, t.crashes, f"{project.name}/{t.name}", a.since,
                             target=t.name)
     print(res["text"])
+    return 0
+
+
+def cmd_maint(a):
+    """huta maint <p> <t> [NAME]: the operator's list, or a run (no grant, transport or cap;
+    the same checks, unit, copy and container as a box's)."""
+    from . import maint as MT
+    platform, project, st = ctx(a.project)
+    t = target_of(project, a.target)
+    if not t.data:
+        raise ConfigError(f"{project.name}/{t.name} has no data in the host registry")
+    if not a.name:
+        say(MT.list_text(platform, st, project, t, box=False))
+        return 0
+    res = MT.request(platform, st, project, t, a.name,
+                     f"operator {os.environ.get('SUDO_USER') or 'root'}")
+    say(res["text"].replace(f"huta maint {t.project} {t.name} --result", "huta data result"))
     return 0
 
 
@@ -2583,9 +2641,9 @@ def main(argv=None) -> int:
     s.set_defaults(f=cmd_monitor)
     s = sub.add_parser("data")
     s.add_argument("action", choices=["status", "ensure", "import", "export", "du", "ls", "rm",
-                                      "prune", "runs", "undo", "run-op"],
-                   metavar="{status,ensure,import,export,du,ls,rm,prune,runs,undo}")
-    s.add_argument("project", nargs="?", help="the project (undo: the plan id)")
+                                      "prune", "runs", "undo", "result", "run-op"],
+                   metavar="{status,ensure,import,export,du,ls,rm,prune,runs,undo,result}")
+    s.add_argument("project", nargs="?", help="the project (undo, result: the plan or run id)")
     s.add_argument("target", nargs="?"); s.add_argument("paths", nargs="*")
     s.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)   # the unit's stop
     s.add_argument("--depth", type=int, help="du: directory levels to show (default 2, max 4)")
@@ -2608,6 +2666,9 @@ def main(argv=None) -> int:
         s.set_defaults(f=cmd_observe, until=None)
     s = sub.add_parser("diag"); s.add_argument("project"); s.add_argument("target")
     s.add_argument("name"); s.set_defaults(f=cmd_diag)
+    s = sub.add_parser("maint"); s.add_argument("project"); s.add_argument("target")
+    s.add_argument("name", nargs="?", help="a [[maint]] of the live release to run")
+    s.set_defaults(f=cmd_maint)
     s = sub.add_parser("units"); s.add_argument("project"); s.add_argument("target")
     s.set_defaults(f=cmd_units)
     s = sub.add_parser("egress"); s.add_argument("action", choices=["sync"]); s.set_defaults(f=cmd_egress)

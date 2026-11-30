@@ -64,7 +64,17 @@ directories relative to the data path, each ending in `/`, components `[A-Za-z0-
 leaves no key in the parsed app (plans and goldens unchanged). It is not in `effective`:
 `plan_release` compares the live release's list with the new one and adds a `🧹 cleanable:
 +cache/ −old/` line when they differ, which makes the release `infra` (so never one-tap-clean
-for `watch.one_tap_clean`). v1 keys
+for `watch.one_tap_clean`). `[[maint]]` (docs/PLAN-data-files.md, D4): with `kind = "data"`
+only, at most 10 entries: `name` (`NAME_RE`, unique), `cmd` (1..64 strings ≤ 1024, no NUL;
+`cmd[0]` a bare command name, or an absolute path whose `normpath` is not the component's data
+path or under it; a relative path with `/` is refused), `timeout` (seconds; default 10m, ≤ 30m),
+`room` (bytes, only when given; `"0"` is 0; absent means 5 % of the volume at run time),
+`component` (only when given; default the public one, which must mount data). Absent or `[]`
+leaves no key in the parsed app. It is not in `effective` either: `plan_release` adds a `🛠
+maint <name> (new|changed, <digest12>): …` line per added or changed entry with the whole argv
+(`shlex.quote`d, then `datause.escape`) and `🛠 maint <name> removed`, from the live release's
+`app_toml` against the new one (`maint.plan_lines`), which makes the release `infra`;
+`notify.render` shows 🛠 lines like 📦 ones (whole when they fit). v1 keys
 (data mount, `concurrent_safe`, smoke checks, jobs) are specified in `DESIGN-v1.md` and the
 agent docs (`site/public/docs/contract.md`, `runtime.md`).
 
@@ -118,9 +128,11 @@ env = { PUBLIC_ORIGIN = "https://hello.example.org" }
 secrets = ["API_TOKEN"]        # /etc/huta/secrets/<project>/<NAME>, set with `huta secret set`
 upstreams = ["vpn-exit"]       # names from huta.toml [upstreams.*]
 data = { size = "2g", backup = "hourly", concurrent = false }
-# also browse = "dirs" ("off" | "dirs" | "files"), warn = 85 (50..99) and maint = true: huta data
-# du|ls, the data warning and a box's rm/prune in cleanable dirs (docs/PLAN-data-files.md); kept
-# in the plan only when not at their default
+# also browse = "dirs" ("off" | "dirs" | "files"), warn = 85 (50..99), maint = true, rm = true,
+# maint_per_day = 12 (1..100) and output = false: huta data du|ls, the data warning, a box's
+# rm/prune in cleanable dirs and [[maint]] runs, delete plans elsewhere, the day's maint cap and
+# whether a maint's output reaches the box (docs/PLAN-data-files.md); kept in the plan only
+# when not at their default
 access_log = true
 logs = { days = 7, max = "200m", boxes = true, jobs = false }   # huta logs (the defaults)
 crashes = 11                   # Bugsink project id (huta crashes)
@@ -341,16 +353,19 @@ content.
 - **Crash:** a dead huta leaves the container and the snapshot; the next diag of the target
   removes both (`docker rm -f` by name, `rm -rf` of `.diag-*`).
 
-## A data volume's use (`datause.py`, `datafs.py`, `dataop.py`; docs/PLAN-data-files.md D1–D3)
+## A data volume's use (`datause.py`, `datafs.py`, `dataop.py`, `maint.py`; docs/PLAN-data-files.md D1–D4)
 
 Built: the warning, the status line and the read-only `du`/`ls` (D1); `cleanable` and `huta
 data rm|prune` without a tap (D2); deletes elsewhere as an approved plan with an undo copy
-(D3, below). Planned: `[[maint]]` (D4); a one-off command (D5) is deferred.
+(D3, below); `[[maint]]`, the repo's own code on the live volume (D4, below). A one-off command
+(D5) is deferred.
 
 - **Registry.** `data.browse` (`"off"`, `"dirs"` default, `"files"`), `data.warn` (50..99,
-  default 85), `data.maint` (default true: boxes may rm/prune in cleanable directories;
-  stored only as `false`) and `data.rm` (default true: boxes may ask for deletes outside them,
-  each a plan; stored only as `false`). `cfg` keeps a key in `t.data` only when it is not at its default, because
+  default 85), `data.maint` (default true: boxes may rm/prune in cleanable directories and run
+  the live release's `[[maint]]`; stored only as `false`), `data.rm` (default true: boxes may
+  ask for deletes outside them, each a plan; stored only as `false`), `data.maint_per_day`
+  (1..100, default 12; stored only when not 12) and `data.output` (default false; stored only
+  as `true`). `cfg` keeps a key in `t.data` only when it is not at its default, because
   `recipe.effective` spreads `t.data` into the plan: targets that don't set them plan exactly
   as before (goldens unchanged).
 - **Warning.** A step of `huta monitor tick` (`DU.warn_tick`), with or without `[monitoring]`,
@@ -605,6 +620,123 @@ data rm|prune` without a tap (D2); deletes elsewhere as an approved plan with an
   no file is gone from the volume without its undo copy, a failed plan deleted nothing and kept
   no copy, an applied one deleted everything; then `huta data undo` gives every file back. It
   kills `huta data undo` after each of its steps too, and a second undo completes it.
+
+### `[[maint]]` on the live volume (`maint.py`, D4)
+
+- **Requests.** Op `maint` {project, target, optional `maint` (a name: run it) or `run` (8 hex:
+  that run's outcome), not both}; without either, the list. Its own op rather than a `data`
+  action: it is a command of the release (like `diag`), not an operation on paths, and an
+  older host refuses an unknown op cleanly. The host CLI: `huta maint <p> <t> [NAME]`, `huta
+  data result <id>`. `maint.request` (box or operator): `t.data`; for a box `data.maint` and
+  `dataop.authorized` (the box and its transport); `[backup]` ("nowhere to pin a recovery
+  point …"); something live with that entry; the mounted loop volume. Then the target lock and
+  `_data-<t>`, both `wait=0` ("busy …; try again"), and under them `_idle`: no phase file, no
+  import marker, a free publish lock, no approved `data-rm` or `maint` plan of the target.
+  `datafs.statvfs` (5 s child): above 98 % of blocks, refused unless the entry's room (bytes,
+  or 5 % of the volume) is at most the free space; above 98 % of the inodes, refused unless
+  room is 0. The run's row is a `plans` row of kind
+  `maint`, **born approved** (it needs no tap: the release's tap approved the command), its plan
+  JSON the entry, the live release id and sha, box, transport, who and the use before. It is
+  counted and inserted in one `BEGIN IMMEDIATE` transaction against `data.maint_per_day` (rows
+  of the last 24 h, any state; the operator is not capped), so two requests can't both take
+  the last run. Event `maint-run`. The locks are released, `<state>/maint/<id>/` and its
+  `run.lock` file are made, and the unit is started as D3's (`systemd-run
+  --unit=huta-dataop_<p>_<t> --collect --property=RuntimeMaxSec=<30 min + 5 min + 2 h copy +
+  timeout + 15 min> --property=ExecStopPost=-huta data run-op <id> --finish huta data run-op
+  <id>`: the same unit name, so a delete's unit and a maint's never run at once). The request
+  waits up to 30 s until the unit has taken the run: its run lock held, its durable ack
+  `<state>/maint/<id>/started` (written right after it takes the lock, so a fast run that
+  already let go counts), or an outcome recorded; else the run is failed ("did not start …; nothing ran")
+  and the refusal says so. The answer is immediate, with the run id. A refusal before the row
+  is an event `maint-refused` with its reason.
+- **The unit** (`dataop.run_op` → `maint.run_unit` by the row's kind): the run lock, the target
+  lock (30 min), `_data-<t>` (5 min); else failed, nothing ran. Re-checks: still approved; no
+  phase, no import marker; the same live release; the entry equal to the one recorded; for a
+  box, `data.maint` and `dataop.authorized`; `[backup]`; mounted; a free publish lock within
+  10 min; `recipe.check_image` of the component's image. A miss fails the run. Then event
+  `maint-start` and the phase `data-op` (op `maint`, rid, step): `stopping` →
+  `dataop._stop_all` (every running container, restart policy `no`; no job running) →
+  `stopped` → `copying` → `data.copy_consistent(quiet=True, checksum=True)` (one rsync pass
+  with `--checksum` into a new backup generation, no fsfreeze: the writers are stopped; the
+  checksum keeps `--link-dest` from linking a file changed in place with the same size and
+  mtime; the regular backup path is unchanged) and `data.pin_copy(<id>)` (hard links into
+  `pins/<id>`) → a `restore_points` row (id = the run id, kind `maint`, the live release,
+  path, fingerprint, the data's schema, `kept`) and event `restore-point` → `pinned`. A
+  failing copy or pin is a failure before the command (failed, nothing ran; the pin dropped).
+  Then any leftover `huta-maint_<p>_<t>` is killed, removed and confirmed absent → `running` →
+  the container: `docker run --rm --name huta-maint_<p>_<t> --network none --user <uid>:<uid>
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true --memory/--cpus/--pids-limit
+  (the target's, or the component's with several) --tmpfs /tmp:… --pull never --log-driver none
+  --no-healthcheck --label run.huta.project=… --label run.huta.target=… --label run.huta.maint=<name> --mount
+  type=bind,source=<the mount point>,target=<the component's data path> --env NAME…
+  --entrypoint <cmd[0]> <image id> <cmd[1:]…>`, the values (`t.env`, `RELEASE_SHA`,
+  `HUTA_PROJECT`, `HUTA_TARGET`, `HUTA_MAINT`; no secrets, no job secrets, no box env, no
+  monitoring variables) in docker's own environment. It is attached; stdout+stderr are read
+  in a thread, the first 256 KiB kept and the rest drained. The labels don't carry
+  `run.huta.slot` or the compose project, so `slot_members` never counts it. When the client
+  ends, the container's own end is confirmed first (`confirm_end`: gone by name and by its
+  labels within 30 s, or listed as not running and then removed; a docker error is not gone);
+  a client exit below 0 (a signal) or 125 (docker's own) or an unconfirmed end kills and
+  removes the container and takes the needs-human path below, never `exited`. Then:
+  `statvfs` again, `exited` with `{exit, seconds, free}` (the exit is recorded before anything
+  else), the output through `logs.gate` (`log_drop`, `cfg.redact`, the target's box needles)
+  into `<state>/maint/<id>/output.txt` (`O_EXCL`, 0600, fsync), the stopped containers started
+  unless the stopped marker exists (`dataop._start`, `/healthz` checked, a miss is a note) →
+  `started` → applied ("exit N after S s, free space ±X; output N lines kept 24 h (huta data
+  result <id>); undo: huta data undo <id> (until …)"), event `maint-end`, the phase cleared, a
+  plain notice (`notify.send`, HTML-escaped). On its timeout: `docker kill`, the client
+  reaped, the container killed, removed and confirmed absent (three tries), the output stored,
+  then `_needs_human`: the stopped marker `stopped after maint <id> (needs-human)` written
+  **first** (so `reconcile` never starts the target) unless the operator's own marker (`huta
+  stop`, a restore) is there, which is kept: the stop stays the operator's, the run needs-human with both ways on in
+  its message (`huta start <p> <t>`, `huta data undo <id>`), event `maint-end`, the phase
+  cleared only if the container is gone (else kept with step `running`, so every reconcile
+  tries again and refuses with needs-human until it is), and a `⚠️ 🛠 maint …` notice. Any
+  exception settles the recorded phase (`maint.settle` with the error) and runs `reconcile`.
+- **Settling** (`maint.settle`, through `dataop.settle` for op `maint`/`maint-undo`, from
+  `reconcile` and the unit's error path): a maint is never run again. Run no longer approved:
+  at step `running` the container must be confirmed gone (else `RecipeError`, phase kept);
+  the phase is cleared. Approved: step `exited`/`started` with counts, and the maint container confirmed absent
+  again → applied ("… (finished by reconcile)"); with a maint container there, it is killed
+  and the run is needs-human; `running` → the container killed and removed, needs-human as above (the
+  target stays stopped); before → the pin dropped (`restore_points` → `dropped`), failed
+  ("interrupted before the maint command ran; nothing ran"), the phase cleared, and the routed
+  slot starts below. Reconcile's approved-plan loop leaves an approved maint row alone while
+  its run lock is held, else fails it (`maint.settle_approved`). `--finish` reconciles when the
+  phase is the run's or the row is still approved.
+- **Result** (`maint.result_text`): the row (same project and target, kind maint), its state
+  and outcome message; the output (escaped) for the operator always and for a box only with
+  `data.output`; else "kept on the host only …". `huta maint` (list): the live release's
+  entries (argv, timeout, room, component), the grant, the day's count against the cap, the
+  output setting, the 10 newest runs. `huta data runs` appends the 20 newest runs.
+- **Undo** (`huta data undo <id>` for a maint row, `maint.undo`; applied or needs-human, its
+  restore point `kept`): target lock (`wait=300`), `_data-<t>` (`wait=0`), no phase or import
+  marker, the maint container confirmed absent. Event `maint-undo` start; phase `data-op` op
+  `maint-undo` step `stopping`; the stopped marker `stopped for maint undo <id>` written (unless
+  the operator's own marker is there); every container stopped; step `restoring`;
+  `data.restore_pin(checksum=True)` (rsync `--delete --checksum` of the pin onto the volume
+  after its fingerprint is checked, so content decides, not size and mtime); event end; the phase cleared; the undo's (or the run's needs-human) marker
+  removed unless it is the operator's; `reconcile` starts the routed slot (not when the operator
+  had stopped the target). Settling an interrupted undo: at `restoring` the
+  marker stays (a half-restored volume never serves; run the undo again); before it, the
+  marker is removed (nothing was restored). Idempotent.
+- **Sweep** (`maint.sweep`, the monitor tick after `dataop.sweep`): an approved run older than
+  10 minutes whose run lock is free and that has no phase is failed; `output.txt` goes 24 h
+  after the outcome; the pin (`data.drop_pin`), its row (`dropped`) and `<state>/maint/<id>/`
+  7 days after (event `maint-undo`), under the target and data locks without waiting.
+  `recipe.prune_restore_points` skips kind `maint`, so these never push a release's restore
+  point out, and `huta restore` (which looks for kind `data`/`postgres`) never offers them.
+- **Crash tests.** `tests/test_crash.py` `MaintCrash` kills the unit after every step (each
+  phase record, the container stopped and started, the copy, the pin, its row, the container
+  started, its write, its exit, `output.txt`, the outcome, the phase cleared) and checks after
+  `reconcile` (twice): the run is not approved, no phase, the maint container is gone, a
+  recovery point existed before the container started, the target is stopped only when the
+  run is needs-human (with its marker), a failed run changed nothing, an applied one ran; then
+  `huta data undo` gives the data back as it was and the site runs. `MaintTimeoutCrash` does
+  the same for a command that times out; `MaintUndoCrash` kills the undo after each step and
+  checks the site never serves a volume whose restore had begun, and that a second undo
+  completes it. Every one also checks that no app container started while a maint container
+  existed.
 
 ## Monitoring (`monitor.py`)
 
@@ -871,7 +1003,10 @@ stream, op `snapshot-get`; S4) and Postgres targets (a scratch server; S5).
 - An approved data delete (D3) runs in its own unit under a phase stage `data-op`; `reconcile`
   never resumes it: before its first unlink the plan fails and the partial undo copy goes,
   after it the plan is needs-human with the undo copy kept, and the routed slot starts
-  (details under "Deletes outside cleanable").
+  (details under "Deletes outside cleanable"). A `[[maint]]` run (D4) uses the same stage with
+  op `maint`: never run again; before its container, failed; with the container started and no
+  exit recorded, the container is killed and removed, needs-human, and the target is left
+  stopped (its stopped marker, written before the outcome); with the exit recorded, applied.
 - `huta.db` carries its own version (`PRAGMA user_version`); migrations run forward, one
   transaction each, and a huta that finds a newer database refuses to run. `install.sh`
   refuses while a phase file, a running or approved release, or a held target lock exists.
@@ -933,8 +1068,11 @@ huta data status|ensure|import|export <project> <target> [dir | path…]
 huta data du|ls <project> <target> [DIR] [--depth N]   what fills the volume (datause.py)
 huta data rm <project> <target> PATH… [--dry-run]        remove anywhere in the volume, as the
 huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]   app's user
-huta data runs <project> <target>        delete plans outside cleanable and their outcomes
-huta data undo <id>                      put an approved delete's files back (7 days)
+huta data runs <project> <target>        delete plans outside cleanable, maint runs, outcomes
+huta data undo <id>                      put an approved delete's files back, or the volume
+                                         as it was before a maint run (7 days)
+huta data result <id>                    a maint run's outcome and output (kept 24 h)
+huta maint <project> <target> [NAME]     the live release's [[maint]]; NAME: run one
 huta data run-op <id> [--finish]         hidden: an approved delete's unit (and its ExecStopPost)
 huta backup <project> <target>           consistent copy + ship (the timer runs it)
 huta job list|run <project> <target> [name]
@@ -1014,8 +1152,10 @@ target}, `snapshot-status` and `snapshot-rm` {project, target, snapshot_id (8 he
 target, action `du`|`ls`, optional dir (`datafs.check_rel`), optional depth (du, 1..4)};
 action `rm` {paths: 1..100 relative paths, not the top; optional dry_run} and `prune` {dir,
 older_than (`\d{1,7}[mhd]`), optional glob (≤ 64 characters, no `/` or control characters),
-optional dry_run}; a field of another action is refused. Its action `runs` and op `maint` are
-*planned* (docs/PLAN-data-files.md). A box's rm/prune runs inside the intake (one request at
+optional dry_run}; action `runs` {} (delete plans, rm/prune events, maint runs); a field of
+another action is refused. `maint` {project, target, optional `maint` (a `[[maint]]` name) or
+`run` (8 hex), not both}: the list, a run (answered at once with `run`, the work in its own
+unit), or one run's outcome with `state` (docs/PLAN-data-files.md, D4). A box's rm/prune runs inside the intake (one request at
 a time), at most 25 s (its 20 s budget; the operator's host CLI gets 120 s). A request id
 (16 hex) can be used **once**, across both transports; a retry needs a new id (the client makes
 one per call). Every answer is `{"v": 1, "id": <id or null if unparsable>, "ts": <unix>, "ok":
@@ -1344,11 +1484,15 @@ A data delete plan's message ("🗑 DATA DELETE", D3) carries ✅ Delete (copied
 starts the plan's own unit. A forged press can delete only that plan's manifest, bound by its
 hash, and only what was first copied aside (the operator's `huta data undo`, 7 days).
 
+A `[[maint]]` run (D4) has no button and no plan message: the release's tap approved the
+command, and every run sends a plain notice (`🛠 maint …: applied: …`, or `⚠️ 🛠 maint … needs
+a human: …; the site stays STOPPED …`).
+
 ## Not yet
 
 Unattended releases, plain (non-Cloudflare) TLS, snapshot delivery over push and snapshots of
-Postgres targets (docs/PLAN-snapshot.md, S4 and S5), the repo's maintenance code on a live data
-volume (`[[maint]]`; docs/PLAN-data-files.md D4), monitoring hooks beyond their remote
+Postgres targets (docs/PLAN-snapshot.md, S4 and S5), a one-off command on a live data volume
+(`huta data exec`; docs/PLAN-data-files.md D5, deferred), monitoring hooks beyond their remote
 resources (docs/PLAN-monitoring.md), plain-HTTP egress.
 
 v2 is built (`DESIGN-v2.md`, `BUILD-v2.md`): several containers per target, Postgres per

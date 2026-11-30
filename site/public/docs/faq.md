@@ -89,6 +89,22 @@ use OnCalendar syntax (`hourly`, `*-*-* 03:10:00`, `*:0/15`); test with
 `systemd-analyze calendar '<expr>'`. **`… fires more often than every 5 minutes`**: the minimum
 interval is 5 minutes.
 
+**`ConfigError: app.toml: maint compact: cmd[0] '/data/bin/compact' lies on the data volume (/data); a maint runs code from the image, never from the data`**:
+`[[maint]]` runs code from the image only: put the script in the image and name it there
+(`/app/bin/compact`), or name the interpreter (`["node", "scripts/compact.js"]`).
+**`… cmd[0] 'bin/compact' is relative; give a command name (found in the image's PATH) or an absolute path`**:
+a relative path would resolve against the working directory, which may be the data path.
+
+**`ConfigError: app.toml: [[maint]] needs [state] kind = "data" (it runs on the target's data volume)`**:
+maint is for data volumes; with Postgres, shrinking is SQL in a job or a migration.
+**`ConfigError: app.toml: maint compact: component worker mounts no data (components.worker.data); a maint runs on the data volume`**:
+name the component that mounts the data, or leave `component` out (the public one).
+**`… [[maint]] is a list of at most 10 entries`**, **`maint[0]: name must be a unique lowercase name`**,
+**`maint compact: cmd must be an argv list of 1..64 strings (no shell)`**,
+**`maint compact.timeout: 45m is out of range`** (at most `30m`), **`maint compact.room ("0" for none): size like '512m' or '2g'`**,
+**`maint[0]: keys are name, cmd, timeout, room, component`**: fix the entry as the message says
+([Contract](contract.md#maint)).
+
 **`RecipeError: sha256:…: the image declares VOLUME ['/data']`**: remove `VOLUME` from the
 Dockerfile (and from base images you control). Persistent data is the target's data volume.
 
@@ -396,6 +412,88 @@ files back (`huta data undo`) or keep it so.
 **The site was down for a moment after the owner approved**: expected. Every container of the
 target stops while the files are copied aside and deleted, so nothing writes meanwhile, and
 starts again after. If the operator had stopped the target (`huta stop`), it stays stopped.
+
+### `huta maint`
+
+**`ConfigError: the live release of myapp/prod has no maint 'compact' (it has: vacuum)`**:
+the name is wrong, or the release that adds it isn't live yet (`huta maint myapp prod` lists
+what is live).
+
+**`ConfigError: maint is off for myapp/prod (the registry's data.maint); ask the operator`**:
+the operator doesn't allow box maint (nor `rm`/`prune` in cleanable) on this target. Ask, and
+say which command and why.
+
+**`ConfigError: nowhere to pin a recovery point before the maint (no [backup] on the host); ask the operator`**:
+a maint always pins a copy first, for the undo; without a backup directory there is none.
+Tell the owner.
+
+**`ConfigError: the data volume of myapp/prod is 99 % full (12.0 MiB free) and maint compact needs 100.0 MiB free (its room); free room first (huta data rm|prune in cleanable directories) or ask the operator to grow data.size`**:
+above 98 % a run starts only when its `room` fits. Free room first (cleanable `rm`/`prune`, a
+delete plan), or ask the operator to grow `data.size`. A maint that frees as it goes
+(deleting expired files) can say `room = "0"` in a release.
+
+**`ConfigError: the data volume of myapp/prod has 99 % of its inodes used (812 free) and maint compact needs room to write; remove files first (huta data rm|prune in cleanable directories) or ask the operator to grow data.size (a maint that only deletes can say room = "0")`**:
+the volume is out of files, not bytes: every file a maint writes needs an inode. Remove files
+(prune a cleanable cache, a delete plan) or ask the operator to grow the volume.
+
+**`ConfigError: myapp/prod had 12 maint runs in the last 24 hours, the most the registry allows (data.maint_per_day = 12, failures included); try later or ask the operator`**:
+every run counts, failed ones too. Look at `huta maint myapp prod` for why earlier runs failed
+before trying again.
+
+**`ConfigError: a maint run of myapp/prod is being applied (92fa18ca); one data operation at a time (huta data runs myapp prod)`**
+(or `an approved delete of myapp/prod is being applied …`): wait for its outcome
+(`huta maint myapp prod --result 92fa18ca`).
+
+**`ConfigError: busy: a release, backup or job of myapp/prod is running; try again`**,
+**`a data operation of myapp/prod is running; try again`**, **`a backup copy of myapp/prod is
+being rotated or pinned; try again in a minute`**, **`the data volume of myapp/prod did not
+answer in 5 s …`**: try again in a minute.
+
+**`ConfigError: a release or data operation of myapp/prod was interrupted; the operator runs huta reconcile myapp prod first`**
+/ **`a data import of myapp/prod was interrupted; …`**: tell the owner.
+
+**`ConfigError: box dev is not the configured pull container; ask the operator`** (or `is no
+longer enrolled`): the box must still reach the host the way it asked; it is checked again in
+the unit before anything stops.
+
+**`ConfigError: maint compact of myapp/prod did not start: …; nothing ran (run 92fa18ca)`**:
+the host couldn't start the run's unit (another data operation's unit may still be ending). It
+counts against the day's runs. Try again in a minute; tell the owner if it repeats.
+
+**`ConfigError: no maint run 92fa18ca of myapp/prod`**: a wrong id, or another target's run.
+
+**The run ended `failed`** (`the live release's maint compact changed`, `a release went live
+since the maint was asked for`, `the target stayed busy … for 30 minutes`, `the copy before the
+maint failed: …`, `the live image: …`, `interrupted before the maint command ran`, each `;
+nothing ran`): your command never started and the site runs again. Ask again if it still
+makes sense; a failing copy is the owner's to look at.
+
+**The run ended `applied` with `exit 1`**: your command ran and exited non-zero by itself.
+huta started the site again. Read why with `huta maint <p> <t> --result <id>` (the output only
+with `data.output = true`; otherwise ask the operator for `huta data result <id>`), fix the
+command in a release, and run it again: it must be idempotent.
+
+**The run ended `needs-human`: `killed after its 10 min timeout; the site stays STOPPED …`**
+(or `huta stopped while the maint command ran; it was killed`): the command was cut off, so
+the data may be half done, and the site stays stopped. Tell the owner what the command does
+and whether its work is safe to keep: the operator runs `huta start <p> <t>` (keep it) or
+`huta data undo <id>` (the volume back to the copy taken before it, then start). Then make the
+command fit its timeout (smaller batches) in a release.
+
+**The run ended `needs-human`: `the docker client ended (exit 125) but the end of the maint container could not be confirmed; it was killed`**:
+the host lost sight of the container (the Docker client was killed, Docker returned its own
+error, or the container was still there afterwards), so it can't tell whether your command
+finished. It treated it as a cut-off run: the site stays stopped for the operator, as after a
+timeout.
+
+**`output: kept on the host only (the registry's data.output is off)`**: the output of a
+maint is a read of the data, so by default only the operator sees it (`huta data result <id>`,
+24 hours). Print counts, so the exit code and the free-space change tell you enough; ask the
+operator for `data.output = true` if you need the lines.
+
+**The site was down while a maint ran**: expected. Every maint stops every container of the
+target, even where two writers are allowed, because the command has the live volume and the
+app must not touch it meanwhile.
 
 ## Transport errors
 

@@ -1,6 +1,6 @@
 # Plan: a full data volume (`huta data` from a box, `[[maint]]`)
 
-Status: **D1–D3 built; D4 planned; D5 deferred.** Codex and grok reviewed the first draft (2026-11-30); their
+Status: **D1–D4 built; D5 deferred.** Codex and grok reviewed the first draft (2026-11-30); their
 findings are folded in below, and "Decided after review" says what changed.
 
 ## Goal

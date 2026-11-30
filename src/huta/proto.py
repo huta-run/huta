@@ -52,11 +52,16 @@ kernel (the socket peer's uid).
                        (D2: inside the live release's [state] cleanable directories, with the
                         registry's data.maint: removed at once. D3: when every path is outside
                         them, with the registry's data.rm: a plan the owner approves, answered
-                        with its id ("plan"); a request mixing both is refused. D4's maint is
-                        planned)
+                        with its id ("plan"); a request mixing both is refused)
   {"v": 1, "id": "...", "op": "data", "project": "hello", "target": "prod", "action": "runs"}
                        (D3: the target's delete plans and their outcomes, newest first, and the
-                        recent rm/prune events)
+                        recent rm/prune events; D4: and its maint runs)
+  {"v": 1, "id": "...", "op": "maint", "project": "hello", "target": "prod"
+   [, "maint": "<name>" | , "run": "<8 hex>"]}
+                       (D4: without either, the live release's [[maint]] and recent runs; with
+                        "maint", run that one: answered at once with its id ("run"), the work in
+                        its own unit; with "run", that run's outcome (its output only with the
+                        registry's data.output = true))
 
 Every answer carries "huta": the host's installed revision, so a client can tell it is outdated.
 """
@@ -69,7 +74,7 @@ import re
 MAX_REQUEST = 16 * 1024
 OPS = {"submit", "status", "log", "jobs", "logs", "egress-log", "traffic", "crashes", "diag",
        "credentials", "client", "secret", "snapshot", "snapshot-list", "snapshot-status",
-       "snapshot-rm", "env", "data"}
+       "snapshot-rm", "env", "data", "maint"}
 MAX_SECRET = 8 * 1024    # characters; the client also checks the encoded request fits MAX_REQUEST
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 FIELDS = {
@@ -91,6 +96,7 @@ FIELDS = {
     "snapshot-rm": {"project", "target", "snapshot_id"},
     "env": {"project", "target", "action"},          # a target's box env (docs/PLAN-box-env.md)
     "data": {"project", "target", "action"},         # du|ls of the data volume (datause.py)
+    "maint": {"project", "target"},                  # [[maint]] of the live release (maint.py)
 }
 DATA_ACTIONS = {"du", "ls", "rm", "prune", "runs"}
 DATA_ONLY = {"du": {"dir", "depth"}, "ls": {"dir"}, "rm": {"paths", "dry_run"},
@@ -105,7 +111,8 @@ OPTIONAL = {"submit": {"digest", "images"},  # push: the digest the box pushed; 
             "logs": {"since", "until", "grep", "tail", "slot", "release", "job", "component"},
             "egress-log": {"since", "until"}, "traffic": {"since", "until"},
             "crashes": {"since"}, "snapshot": {"reason"}, "env": {"values", "names", "batch", "part"},
-            "data": {"dir", "depth", "paths", "older_than", "glob", "dry_run"}}
+            "data": {"dir", "depth", "paths", "older_than", "glob", "dry_run"},
+            "maint": {"maint", "run"}}
 WHEN = r"\d{1,6}[smhd]|\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?Z?"   # = logs.WHEN_PATTERN
 PUSH_ONLY = {"credentials"}
 ID = re.compile(r"[0-9a-f]{16}")
@@ -174,6 +181,10 @@ def parse(raw: bytes) -> dict:
     _str(d, "job", NAME.pattern)
     _str(d, "component", NAME.pattern)
     _str(d, "diag", NAME.pattern)
+    _str(d, "maint", NAME.pattern)       # = cfg's [[maint]] name rule (NAME_RE)
+    _str(d, "run", r"[0-9a-f]{8}")
+    if "maint" in d and "run" in d:
+        raise RequestError("maint takes a name to run or a run id, not both")
     _str(d, "snapshot", NAME.pattern)   # = cfg's [[snapshot]] name rule (NAME_RE, ≤ 31)
     _str(d, "snapshot_id", r"[0-9a-f]{8}")
     # The box's note to the owner: the full check (format/bidi characters, redaction) is

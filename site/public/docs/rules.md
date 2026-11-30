@@ -102,6 +102,14 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
   tap: the site stops briefly, the files are copied aside, then deleted, and the operator can
   undo it for 7 days (`huta data runs` follows it). Run it with `--dry-run` first. Prefer
   `cleanable` for anything the app makes again;
+- `huta maint <project> <target> [name]`: lists the live release's `[[maint]]`, or runs one on
+  the live data volume, where the operator allows it (`data.maint`): no tap, since the owner
+  approved the command with the release, but the site stops while it runs, a copy is pinned
+  first (the operator can undo it for 7 days), and it has no network and no secrets. Its output
+  reaches you only where the operator set `data.output = true`. Use it for shrinking that needs
+  the app's logic (compress, `VACUUM`), not for reading data: print counts, not records. A run
+  cut off at its timeout leaves the site **stopped** for the owner: keep maint commands short,
+  idempotent and safe to kill;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
   `huta logs` and `huta crashes` with that name;
 - `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
@@ -109,7 +117,8 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 
 You never get a shell, Docker access or the data directory (`du` and `ls` show sizes and
 names, never contents; `rm` and `prune` remove at once only in `cleanable` directories, and
-anywhere else only after the owner's tap, with a copy aside first). Raw data export exists on the
+anywhere else only after the owner's tap, with a copy aside first; `huta maint` runs only the
+commands a release the owner approved declares). Raw data export exists on the
 host only: the owner runs `sudo huta data export` and decides what to hand over.
 
 ## Data snapshots
@@ -157,6 +166,9 @@ Ask the human, and stop, when:
 - a one-writer release ended `needs-human` after its switch: the human decides whether to roll
   back (`huta rollback`), because the data was already written by the new release;
 - a DNS record or certificate is missing (`huta edge` is the operator's step);
-- a plan expired or was superseded more than once (something is changing prod in between).
+- a plan expired or was superseded more than once (something is changing prod in between);
+- a `huta maint` run ended `needs-human`: the site is stopped. Tell the owner what the command
+  does and how far it got, and whether keeping its work (`huta start`) is safe or the copy
+  should go back (`huta data undo <id>`). Don't run maint again meanwhile.
 
 Do not work around a refusal by changing what the check looks at. Fix the cause.

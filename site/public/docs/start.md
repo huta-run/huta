@@ -181,7 +181,10 @@ releases. If the project needs one of those, tell the human.
   `huta diag` and `huta data du|ls` (what fills a data volume: sizes, and names where the
   operator allows them; [data.md](data.md)) exist. `huta data rm|prune` frees room at once in
   the directories the live release's `app.toml` declares `cleanable`, and elsewhere only as a
-  plan the owner approves ([data.md](data.md#9-deletes-outside-cleanable-the-owners-tap-and-an-undo)). `huta snapshot request` gets a copy of a target's data only as the repo's
+  plan the owner approves ([data.md](data.md#9-deletes-outside-cleanable-the-owners-tap-and-an-undo)).
+  `huta maint` runs only the `[[maint]]` commands the live release declares, on the live
+  volume, with the site stopped, a copy pinned first, and no network or secrets
+  ([data.md](data.md#10-maint-the-repos-own-code-on-the-live-volume)). `huta snapshot request` gets a copy of a target's data only as the repo's
   `[[snapshot]]` command sanitized it, and only after the owner approves that file (pull
   transport; push is *planned*; see [rules.md](rules.md#data-snapshots)).
   Raw data export is the owner's step on the host (`sudo huta data export`).

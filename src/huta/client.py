@@ -19,7 +19,13 @@
                                                cleanable directories at once, without a
                                                tap; elsewhere a plan the owner approves
                                                (the files are copied aside first)
-  huta data runs <project> <target>            those plans and their outcomes, newest first
+  huta data runs <project> <target>            those plans and the maint runs, newest first
+  huta maint <project> <target>                the live release's [[maint]] and recent runs
+  huta maint <project> <target> <name> [--wait]   run one on the live data: no tap (the owner
+                                               approved it with the release); the site stops
+                                               meanwhile and a copy is pinned first
+  huta maint <project> <target> --result <id>  a run's outcome (its output only where the
+                                               operator allows it: data.output)
   huta secret set <project> <NAME>              send a secret's value from stdin (or
   huta secret import <project> NAME… --from .env   from an env file); the host stages it and
                                                it goes live with the next approved release
@@ -556,6 +562,40 @@ def cmd_data(a) -> int:
     return rc
 
 
+MAINT_DONE = ("applied", "failed", "needs-human")
+
+
+def cmd_maint(a) -> int:
+    fields = {}
+    if a.result and a.name:
+        raise ClientError("huta maint <project> <target> <name>, or --result <id>")
+    if a.wait and not a.name:
+        raise ClientError("--wait is for running a maint: huta maint <project> <target> <name>")
+    if a.result:
+        fields["run"] = a.result
+    elif a.name:
+        fields["maint"] = a.name
+    ans = _send(_req("maint", project=a.project, target=a.target, **fields), True)
+    rc = _show(ans)
+    if rc or not (a.wait and ans.get("run")):
+        return rc if rc or not a.result else (0 if ans.get("state") == "applied" else 1)
+    # Poll the run's outcome: the copy and the command take their time (at most 30 minutes
+    # for the command, plus the copy).
+    end = time.monotonic() + 3 * 3600
+    while time.monotonic() < end:
+        time.sleep(10)
+        got = _send(_req("maint", project=a.project, target=a.target, run=ans["run"]), True)
+        if not got.get("ok"):
+            return _show(got)
+        if got.get("state") in MAINT_DONE:
+            print()
+            _show(got)
+            return 0 if got["state"] == "applied" else 1
+    print(f"(still running; huta maint {a.project} {a.target} --result {ans['run']})",
+          file=sys.stderr)
+    return 1
+
+
 def cmd_logs(a) -> int:
     fields = {k: getattr(a, k) for k in LOG_OPTS if getattr(a, k) is not None}
     ans = _send(_req("logs", project=a.project, target=a.target, **fields), True)
@@ -1006,6 +1046,8 @@ this box: {where}
   huta data du <project> <target> [DIR]   what fills the data volume (ls DIR: its files)
   huta data rm|prune <project> <target> …   free room (--dry-run first): cleanable dirs at
                                 once, elsewhere a plan the owner approves (huta data runs)
+  huta maint <project> <target> [name]   the live release's [[maint]]: list, or run one on
+                                the live data (no tap; the site stops while it runs)
   huta secret set <project> <NAME>   send a secret's value (stdin); live after an approved release
   huta snapshot request <project> <target> <name>   a sanitized data copy, after the owner's OK
                                 (then: huta snapshot status|get|rm <project> <target> <id>)
@@ -1066,6 +1108,15 @@ def main(argv=None) -> int:
     s.add_argument("--dry-run", dest="dry_run", action="store_true",
                    help="rm/prune: say what would go, remove nothing")
     s.set_defaults(f=cmd_data)
+    s = sub.add_parser("maint", help="the live release's [[maint]]: list them, run one on the "
+                                     "live data (no tap; the site stops meanwhile), or a run's "
+                                     "outcome")
+    s.add_argument("project"); s.add_argument("target")
+    s.add_argument("name", nargs="?", help="the [[maint]] to run")
+    s.add_argument("--result", metavar="ID", help="one run's outcome")
+    s.add_argument("--wait", action="store_true",
+                   help="after starting it, poll until the run ends and show its outcome")
+    s.set_defaults(f=cmd_maint)
     s = sub.add_parser("secret", help="send a secret's value (stdin or --from); the owner approves it with a release")
     s.add_argument("action", choices=["set", "import"]); s.add_argument("project")
     s.add_argument("names", nargs="+"); s.add_argument("--from", dest="file")

@@ -1,6 +1,6 @@
 # huta
 
-> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy), and `huta data du|ls` (what fills the data volume: directory sizes and file counts, and file names where the operator allows them; the owner gets a Telegram warning at 85, 95 and 99 % of blocks or inodes). Freeing room from a box: `huta data rm|prune` empty the directories the live release's `app.toml` declares `[state] cleanable` (caches, temp files, old logs), at once and without a tap, as the app's user and confined to the volume; the owner gets a `🧹` notice. Anywhere else in the volume the same commands make a plan the owner approves with one tap (`🗑 DATA DELETE`, a manifest of every entry bound by its hash): the site stops briefly, the entries that still match are copied aside on the host, then deleted, and the operator can put them back with `huta data undo` for 7 days; `huta data runs` shows the plans and their outcomes. Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
+> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy), and `huta data du|ls` (what fills the data volume: directory sizes and file counts, and file names where the operator allows them; the owner gets a Telegram warning at 85, 95 and 99 % of blocks or inodes). Freeing room from a box: `huta data rm|prune` empty the directories the live release's `app.toml` declares `[state] cleanable` (caches, temp files, old logs), at once and without a tap, as the app's user and confined to the volume; the owner gets a `🧹` notice. Anywhere else in the volume the same commands make a plan the owner approves with one tap (`🗑 DATA DELETE`, a manifest of every entry bound by its hash): the site stops briefly, the entries that still match are copied aside on the host, then deleted, and the operator can put them back with `huta data undo` for 7 days; `huta data runs` shows the plans and their outcomes. Shrinking with the app's own logic: `huta maint` runs a `[[maint]]` the live release's `app.toml` declares (the owner approved its command with that release, shown in full on a 🛠 plan line) on the live data volume, with no tap: the site stops, a copy is pinned as a recovery point for 7 days (`huta data undo`), one container runs the command in the live image with no network and no secrets, and the site starts again; a run cut off at its timeout leaves the site stopped for the operator; its output stays on the host unless the operator allows it. Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
 
 If you are an agent running on an empty server and asked to **set it up as a huta host**, follow https://huta.run/host.md step by step (it diagnoses the server first, then asks the human before each change). If you are an agent asked to **install the huta client** on a machine, follow https://huta.run/install.md step by step (it tells you what to ask the human and what to confirm before touching the server). If you are an agent asked to deploy a project with huta, read the start page first, check its prerequisites, then follow it in order. Everything is also in one file: https://huta.run/llms-full.md
 
@@ -11,15 +11,15 @@ This index is served as https://huta.run/llms.md; `/llms.txt` and `/llms-full.tx
 - [Set up a host](https://huta.run/host.md): for an agent on an empty VPS: read-only diagnosis, what to ask, Docker, Caddy, Tailscale, firewall with a timed undo, installing huta, the two tokens, egress, registry and ssh for dev boxes, optional Telegram and backups, verify
 - [Install the client](https://huta.run/install.md): for an agent asked to set up a dev box: what to ask, what to confirm, `huta enroll` on the server, `install-client.sh --settings`
 - [Start here](https://huta.run/docs/start.md): prerequisites to check first, then the checklist: what to add to the repo, how to test, build and submit, what you cannot do, what to tell the human
-- [Contract](https://huta.run/docs/contract.md): every `deploy/app.toml` key (`[state]` with `cleanable`, `data`, `concurrent_safe`, `[[smoke]]`, `[[jobs]]`, `[[snapshot]]`) and what huta refuses, the TOML top-level-keys pitfall, enforced image rules vs recommended patterns, `/healthz`, the host registry fields the operator fills in
-- [Runtime](https://huta.run/docs/runtime.md): what the app gets at run time and how to write it: secrets and env, egress through `HTTPS_PROXY` (no DNS), upstreams, the data volume (one writer vs concurrent, per-slot files, backups, cleanable directories that may vanish at any time), jobs, smoke checks and automatic revert, the headers the app receives (`CF-Connecting-IP`)
-- [A full data volume](https://huta.run/docs/data.md): the warning at 85 % (blocks or inodes), the `huta status` data line, `huta data du` and `huta data ls` with real output, what the registry's `browse` allows, `[state] cleanable` directories and `huta data rm` / `huta data prune` (no tap, `--dry-run` first, freed vs unlinked and files still open, the owner's 🧹 notice), deletes elsewhere as a plan the owner approves (what the owner sees, the site stops briefly, the copy aside, outcomes, `huta data undo`, `huta data runs`, when to prefer cleanable), what to do next (cleanup in code or a job, ask to grow `data.size`), the refusals; `[[maint]]` is planned
+- [Contract](https://huta.run/docs/contract.md): every `deploy/app.toml` key (`[state]` with `cleanable`, `data`, `concurrent_safe`, `[[smoke]]`, `[[jobs]]`, `[[snapshot]]`, `[[maint]]`) and what huta refuses, the TOML top-level-keys pitfall, enforced image rules vs recommended patterns, `/healthz`, the host registry fields the operator fills in
+- [Runtime](https://huta.run/docs/runtime.md): what the app gets at run time and how to write it: secrets and env, egress through `HTTPS_PROXY` (no DNS), upstreams, the data volume (one writer vs concurrent, per-slot files, backups, cleanable directories that may vanish at any time, what a `[[maint]]` run gets), jobs, smoke checks and automatic revert, the headers the app receives (`CF-Connecting-IP`)
+- [A full data volume](https://huta.run/docs/data.md): the warning at 85 % (blocks or inodes), the `huta status` data line, `huta data du` and `huta data ls` with real output, what the registry's `browse` allows, `[state] cleanable` directories and `huta data rm` / `huta data prune` (no tap, `--dry-run` first, freed vs unlinked and files still open, the owner's 🧹 notice), deletes elsewhere as a plan the owner approves (what the owner sees, the site stops briefly, the copy aside, outcomes, `huta data undo`, `huta data runs`, when to prefer cleanable), `[[maint]]` and `huta maint` (the repo's own shrinking code on the live volume: what the owner approves, what the host does, the output, outcomes, undo, how to write a good one), what to do next (cleanup in code or a job, ask to grow `data.size`), the refusals
 - [Moving a live site](https://huta.run/docs/moving.md): taking over a site that already runs on the server: what to move into the image, data import, secrets import, adopting the old vhost at the first release
 - [Dockerfile patterns](https://huta.run/docs/dockerfile.md): copy-paste Dockerfiles for a tiny static site and a small HTTP service, and a local test
-- [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / data / snapshot / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
+- [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / data / maint / snapshot / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
 - [Transports](https://huta.run/docs/transports.md): pull and push, setup for each (push: one host user `huta-<box>` per box), the request format, single-use request ids, snapshots in the outbox
-- [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, data snapshot plans (✅ Send), data delete plans (✅ Delete, copied aside first), notifications
-- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, or set one target's own env with `huta env`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes, diag and data du/ls), freeing room in cleanable directories (data rm/prune) and elsewhere with the owner's tap, data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
+- [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, data snapshot plans (✅ Send), data delete plans (✅ Delete, copied aside first), 🛠 maint commands in a release (the only approval they get), notifications
+- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, or set one target's own env with `huta env`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes, diag and data du/ls), freeing room in cleanable directories (data rm/prune) and elsewhere with the owner's tap, `huta maint` (no tap, site stopped, counts not records), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
 - [FAQ](https://huta.run/docs/faq.md): exact refusal messages and Telegram button replies, and what to do about each
 
 ## Optional
@@ -896,7 +896,10 @@ releases. If the project needs one of those, tell the human.
   `huta diag` and `huta data du|ls` (what fills a data volume: sizes, and names where the
   operator allows them; [data.md](data.md)) exist. `huta data rm|prune` frees room at once in
   the directories the live release's `app.toml` declares `cleanable`, and elsewhere only as a
-  plan the owner approves ([data.md](data.md#9-deletes-outside-cleanable-the-owners-tap-and-an-undo)). `huta snapshot request` gets a copy of a target's data only as the repo's
+  plan the owner approves ([data.md](data.md#9-deletes-outside-cleanable-the-owners-tap-and-an-undo)).
+  `huta maint` runs only the `[[maint]]` commands the live release declares, on the live
+  volume, with the site stopped, a copy pinned first, and no network or secrets
+  ([data.md](data.md#10-maint-the-repos-own-code-on-the-live-volume)). `huta snapshot request` gets a copy of a target's data only as the repo's
   `[[snapshot]]` command sanitized it, and only after the owner approves that file (pull
   transport; push is *planned*; see [rules.md](rules.md#data-snapshots)).
   Raw data export is the owner's step on the host (`sudo huta data export`).
@@ -1069,6 +1072,7 @@ timeout = "10m"
 | `jobs` | array of tables | optional; at most 20 jobs (below) |
 | `diag` | array of tables | optional; at most 20 diagnostics (below) |
 | `snapshot` | array of tables | optional; 1..5 sanitize commands for data snapshots (below) |
+| `maint` | array of tables | optional; at most 10 maintenance commands a box may run on the live data volume (below) |
 | `monitor` | table | optional; `env`, the monitoring variables your app wants (below) |
 | `preflight` | array of tables | must be absent or empty (*planned*) |
 
@@ -1364,6 +1368,38 @@ check = ["node", "tools/sanitize.mjs", "--verify"]   # optional
 timeout = "10m"
 ```
 
+### `[[maint]]`
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | required | `^[a-z][a-z0-9-]{0,30}$`, unique; at most 10 entries |
+| `cmd` | array of strings | required | the command (argv, no shell), 1..64 strings of at most 1024 characters, no NUL; `cmd[0]` is a command name (looked up in the image's `PATH`) or an absolute path that is not under the component's data path |
+| `timeout` | string | `"10m"` | `90s`, `10m`; at most `30m` |
+| `room` | string | 5 % of the volume | free space the command needs on the volume, `"200m"`, `"2g"`; `"0"` for none |
+| `component` | string | the public one | whose image and limits; it must mount the data (`data = "/data"`) |
+
+Only with `[state] kind = "data"`. The repo's own maintenance code (compress old logs, `VACUUM`
+a database, recompress images), run **on the live data volume** by name: `huta maint <project>
+<target> <name>` from a granted box, with no tap. huta stops every container of the target,
+pins a quiet copy of the volume as a recovery point (7 days), runs the command in the live
+release's image with its `ENTRYPOINT` replaced by `cmd[0]`, the app's uid, read-only root,
+`/tmp` tmpfs, the target's limits, the image's `HEALTHCHECK` off, **no network and no secrets** (env: the registry's
+non-secret `env`, `RELEASE_SHA`, `HUTA_PROJECT`, `HUTA_TARGET`, `HUTA_MAINT`), the live volume
+read-write at the component's data path, then starts the site again. A run that hits its
+timeout leaves the site stopped for the operator. Above 98 % of the blocks a run is refused
+unless `room` fits the free space, and above 98 % of the inodes unless `room = "0"`. Adding or changing one is shown in the release plan on its own 🛠 line
+with the whole argv, and such a release always needs the owner's tap (never one-tap). Absent,
+nothing in the plan changes. How to write one, the outcomes and the undo:
+[A full data volume](data.md#10-maint-the-repos-own-code-on-the-live-volume).
+
+```toml
+[[maint]]
+name = "compact"
+cmd = ["node", "scripts/compact.js", "--older-than", "30d"]
+timeout = "10m"                 # at most 30m
+room = "200m"                   # what it needs free while it runs; "0" for none
+```
+
 ### `[monitor]`
 
 | Key | Type | Default | Notes |
@@ -1522,7 +1558,7 @@ see each other: the box is the unit huta can tell apart.
 | `job_secrets` | table | `{}` | job name → secret names given **only** to that job's runs (not to the web container); names as for `secrets`, not also in `env` or `secrets` |
 | `egress` | `"none"` or array | `"none"` | entries `host:port`, `*.suffix:port`, `*:port` or a literal `ip:port` (`[v6]:port`) |
 | `upstreams` | array | `[]` | names defined in `huta.toml` `[upstreams.<name>]` |
-| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99), `maint` whether a box may `huta data rm|prune` in the live release's `cleanable` directories (default `true`; `false` refuses with "maint is off"), `rm` whether a box may ask the owner to delete elsewhere in the volume, each delete a plan with a copy aside and an undo (default `true`; `false` refuses with "deletes outside the cleanable directories are off") ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
+| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99), `maint` whether a box may `huta data rm|prune` in the live release's `cleanable` directories (default `true`; `false` refuses with "maint is off"), `rm` whether a box may ask the owner to delete elsewhere in the volume, each delete a plan with a copy aside and an undo (default `true`; `false` refuses with "deletes outside the cleanable directories are off"); `maint` also decides whether a box may run the live release's `[[maint]]`; `maint_per_day` the most `[[maint]]` runs boxes may start per target in 24 hours, failures included (1..100, default 12; the operator on the host is not counted); `output` whether a `[[maint]]` run's output (through the log gate) reaches the box (default `false`: the box gets the exit code, duration, free-space change and outcome, the output stays on the host for 24 hours) ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
 | `access_log` | bool | `true` | |
 | `crashes` | int | | the target's Bugsink project id (`huta crashes`); with `monitor.errors` huta uses this project instead of making one |
 | `monitor` | table | | `{ uptime, jobs, errors, analytics }` booleans: what huta wires the target into (needs `[monitoring]` in `huta.toml`; `errors` needs `[monitoring.bugsink]`, `jobs` `[monitoring.healthchecks]`; `jobs` is *planned*). With `errors`, a release that gets `SENTRY_DSN` may also reach the Bugsink host on 443 |
@@ -1756,6 +1792,43 @@ So write the app for that:
   a cleanup running at that moment may already be inside it. Build it outside, or move single
   files (a file is removed by its name, so once moved it is safe).
 
+### Maint
+
+`[[maint]]` ([Contract](contract.md#maint)) declares maintenance commands a dev box may run
+by name on the **live** data volume: `huta maint <project> <target> <name>`, with no tap (the
+owner approved them with the release that lists them). Each run:
+
+- **stops the site** first: every container of the target, also on a target whose data allows
+  two writers. Visitors get a 502 until it ends. A target the operator stopped stays stopped;
+- **pins a copy** of the volume (one rsync pass while nothing writes, then hard links), kept 7
+  days as the run's recovery point (`huta data undo <id>`, the operator's). The copy uses the
+  host's backup disk like a backup does;
+- runs **one container**, `huta-maint_<project>_<target>`, in the **live** release's image (the
+  component's; by default the public one): `cmd[0]` replaces the image's `ENTRYPOINT` and the
+  rest of `cmd` are its arguments; the image's `HEALTHCHECK` is off; the project's uid,
+  read-only root, `/tmp` tmpfs (`limits.tmp`), no capabilities, no new privileges, the
+  target's memory, CPU and process limits;
+- **no network** (`--network none`: no DNS, no egress proxy, no other container, no database
+  server) and **no secrets**: the environment is only the registry's non-secret `env`,
+  `RELEASE_SHA`, `HUTA_PROJECT`, `HUTA_TARGET` and `HUTA_MAINT` (the entry's name). No secret,
+  no `job_secrets`, no box env values, no `DATABASE_URL`, no monitoring DSNs;
+- the live volume is mounted **read-write** at the component's data path; the files are the
+  app's own (same uid), as the app left them;
+- at most the entry's `timeout` (default 10 minutes, at most 30). Its stdout and stderr go
+  through the log gate and are kept on the host for 24 hours (the box sees them only with the
+  registry's `data.output = true`); Docker keeps no log of it;
+- when the command **exits by itself** (any exit code) and the host has confirmed the
+  container is gone, the site starts again. When it **hits its timeout** (or huta stops while
+  it runs, or its end can't be confirmed), the container is killed, the run is
+  `needs-human` and the site **stays stopped** until the operator runs `huta start` (keep what
+  it did) or `huta data undo <id>` (the copy back). So write it to survive being killed: new
+  files beside the old, `rename` into place, transactions.
+
+Above 98 % of the blocks a run is refused unless the entry's `room` (default 5 % of the volume)
+fits the free space; above 98 % of the inodes, unless `room = "0"`. Boxes may start `data.maint_per_day` runs per target in 24 hours (default 12),
+failures included. How to write a good one: [A full data
+volume](data.md#writing-a-good-maint).
+
 ### Postgres
 
 With `state.kind = "postgres"` (and `postgres = { … }` granted in the registry), every component
@@ -1928,9 +2001,12 @@ What you can do today: read the warning, read `huta status`, and run `huta data 
 tap. Anywhere else in the volume the same two commands make a **plan the owner approves** with
 one tap: the site stops for a moment, the files are copied aside, deleted, and the operator can
 put them back for 7 days ([step 9](#9-deletes-outside-cleanable-the-owners-tap-and-an-undo)).
-Beyond that, freeing room is code in a release (a cleanup in the app or in a `[[jobs]]`), or the
-operator grows the volume. Running the repo's own maintenance code on the live volume is
-*planned* (see [Planned](#planned)).
+To **shrink** what must stay (compress old logs, `VACUUM` a database, recompress images), your
+repo declares its own maintenance commands as `[[maint]]` in `app.toml`, and a box runs one on
+the live volume with `huta maint`, with no tap: the site stops, a copy is pinned, the command
+runs without network or secrets, the site starts again
+([step 10](#10-maint-the-repos-own-code-on-the-live-volume)). Beyond that, the operator grows
+the volume.
 
 ## 1. The warning
 
@@ -2375,6 +2451,222 @@ their directory `cleanable` in a release instead ([step 5](#5-cleanable-director
 box empties it at once, with no tap and no stop. Use a plan for one-off leftovers (a stuck
 import, an old upload batch), and fix the code that left them.
 
+## 10. `[[maint]]`: the repo's own code on the live volume
+
+Freeing room often needs the app's own logic: compress logs older than a week, `VACUUM` an
+SQLite database, recompress images, drop expired sessions from a file store. Write that as a
+command in your image and declare it in `app.toml` ([Contract](contract.md#maint)):
+
+```toml
+[state]
+kind = "data"
+
+[[maint]]                                   # at most 10
+name = "compact"                            # ^[a-z][a-z0-9-]{0,30}$, unique
+cmd = ["node", "scripts/compact.js", "--older-than", "30d"]   # argv, no shell
+timeout = "10m"                             # default 10m, at most 30m
+room = "200m"                               # free space it needs (default 5 % of the volume)
+
+[[maint]]
+name = "vacuum"
+cmd = ["/usr/bin/sqlite3", "/data/app.db", "VACUUM;"]
+timeout = "20m"
+room = "1500m"                              # VACUUM's workspace: the database (1.2 GiB) + slack
+
+[[maint]]
+name = "expire"
+cmd = ["python", "/app/expire.py", "--older-than", "90d"]
+room = "0"                                  # only deletes: needs no free room
+```
+
+`room` is what the command needs free **while it runs**, in the worst case. SQLite's `VACUUM`
+builds a complete new copy of the database (plus its journal) before it replaces the old one,
+so its room must cover at least the database's current size, with slack for growth: size it
+from `huta data du` and raise it in a release as the database grows. `"0"` is only for a
+command that frees as it goes and writes nothing new (deleting expired files).
+
+### What the owner approves
+
+The release that adds or changes a `[[maint]]` shows each one in its plan, with the whole
+command:
+
+```
+🛠 maint compact (new, dad5d37709c8): a box may run it on the live data at any time, without a tap; the site stops while it runs. Runs node scripts/compact.js --older-than 30d; at most 10 min, needs 200.0 MiB free; no network, no secrets; a copy is pinned first (undo for 7 days)
+```
+
+Such a release is never code-only: the owner taps it like any infra change, and a one-tap ↩️
+rollback offer never covers it. That tap is the approval of the command itself. From the moment
+that release is live, any granted box may run it, as often as the operator's cap allows,
+without asking again. A removed entry shows `🛠 maint compact removed`; an unchanged one shows
+nothing.
+
+### Running it
+
+```
+huta maint <project> <target>                 # the live release's [[maint]] and recent runs
+huta maint <project> <target> <name> [--wait] # run one: answered at once with a run id
+huta maint <project> <target> --result <id>   # one run's outcome
+```
+
+```
+$ huta maint shop prod
+shop/prod maint of the live release 04bd9984 (3f9c2a7e51d0):
+  compact: node scripts/compact.js --older-than 30d
+      at most 10 min, needs 200.0 MiB free
+  vacuum: /usr/bin/sqlite3 /data/app.db 'VACUUM;'
+      at most 20 min, needs none free
+boxes may run them (data.maint); 0 of 12 runs used in the last 24 hours; output stays on the host (data.output is off)
+
+shop/prod maint runs (newest first):
+(none)
+
+$ huta maint shop prod compact
+shop/prod maint compact: run 92fa18ca started in its own unit
+it stops the site, pins a copy of the volume (undo for 7 days), runs node scripts/compact.js --older-than 30d with no network and no secrets (at most 10 min), then starts the site again
+outcome: huta maint shop prod --result 92fa18ca (its output stays on the host: the registry's data.output is off)
+
+$ huta maint shop prod --result 92fa18ca
+shop/prod maint compact run 92fa18ca (box dev (pull), 2026-11-30 14:02): applied
+exit 0 after 41 s, free space +612.4 MiB; output 3 lines kept 24 h (huta data result 92fa18ca); undo: huta data undo 92fa18ca (until 12-07 14:03)
+output: kept on the host only (the registry's data.output is off); the operator reads it with huta data result 92fa18ca
+```
+
+`--wait` polls until the run ends (every 10 s) and prints that result; its exit status is 0
+only for `applied`. `--result` while the run goes on says `still running: the site is stopped
+until it ends`. `huta data runs` lists maint runs too.
+
+### What the host does
+
+The request is checked and answered at once; the work runs in its own unit on the host:
+
+1. It waits for a running job, backup or release of the target to end (up to 30 minutes), then
+   checks again: the same release is live, the entry is unchanged, the grant and your box's
+   transport still hold, the live image passes the same checks as a release's.
+2. **The site stops**: every container of the target, so nothing writes while the command
+   runs. That is also so on a target whose data allows two writers at once: a unix socket on
+   the volume would reach the app, which has the secrets and the network. Visitors get a 502
+   until the site starts again. If the operator had stopped the target (`huta stop`), it stays
+   stopped afterwards.
+3. **A copy is pinned**: one pass of the backup copy while nothing writes (no freeze needed),
+   comparing every file's **content** with the last backup (so a file changed in place with
+   the same size and time is copied, not linked from the old backup), then a hard-linked
+   recovery point kept **7 days**. If that copy fails, the run is `failed`, nothing ran, and
+   the site starts again.
+4. **One container runs your command**, `huta-maint_<project>_<target>`:
+   - the live release's image (the component's: by default the public one), with its
+     `ENTRYPOINT` replaced by `cmd[0]` and the rest of `cmd` as arguments, so exactly your argv
+     runs;
+   - the app's uid, a read-only root, `/tmp` as tmpfs, no capabilities, no new privileges, the
+     target's memory, CPU and process limits;
+   - the image's `HEALTHCHECK` turned off (`--no-healthcheck`): nothing runs but your argv;
+   - **no network** (`--network none`: no DNS, no egress proxy, no other container);
+   - **no secrets**: only the registry's non-secret `env` and `RELEASE_SHA`, `HUTA_PROJECT`,
+     `HUTA_TARGET`, `HUTA_MAINT` (the entry's name). No `DATABASE_URL`, no API keys, no box
+     env values ([Runtime](runtime.md#maint));
+   - the **live** volume read-write at the component's data path;
+   - at most `timeout`.
+5. **It exits by itself** (0 or not): the host first confirms the container is gone (the
+   end of the `docker` client alone is not enough: a client killed or a daemon lost would
+   look the same while the command still runs). Then the site starts again (and `/healthz` is
+   checked), and the run is `applied` with its exit code, its time and the change in free
+   space. A non-zero exit is still `applied`: your command ran, and the exit code says how it
+   went. If the container's end can't be confirmed (still running, Docker not answering, the
+   client killed by a signal, Docker's own error 125), it is killed and removed and the run is
+   `needs-human`, as for a timeout.
+6. **It times out**: the container is killed and removed, and its absence is checked. The run
+   is `needs-human` and **the site stays stopped**, because a command cut off mid-way may have
+   left the data half done. The owner gets a Telegram message with the two ways on:
+   `huta start <p> <t>` (keep what the maint did) or `huta data undo <id>` (the volume back to
+   the pinned copy, then the site starts). Both are the operator's. If the operator had
+   stopped the target (`huta stop`) before the run, that stop stays the operator's: neither
+   the run nor an undo starts it.
+
+The owner gets one plain Telegram message for every run, where release messages go:
+
+```
+🛠 maint compact on shop/prod (box dev, run 92fa18ca): applied: exit 0 after 41 s, free space +612.4 MiB; output 3 lines kept 24 h (huta data result 92fa18ca); undo: huta data undo 92fa18ca (until 12-07 14:03)
+⚠️ 🛠 maint vacuum on shop/prod (box dev, run e62538c6) needs a human: killed after its 20 min timeout; the site stays STOPPED. Keep what the maint did: huta start shop prod. Or put the data back as it was before it: huta data undo e62538c6 (then it starts)
+```
+
+Events on the host: `maint-run` (accepted), `maint-start` (before anything changes),
+`restore-point`, `maint-end` (the outcome), `maint-refused` (a refusal, with its reason).
+
+### The output
+
+Your command's stdout and stderr, at most 256 KiB, pass the same gate as logs (secret values,
+values a box set, `log_drop` lines) and are kept on the host, root-only, for **24 hours**: the
+operator reads them with `huta data result <id>`. They reach your box **only** where the
+operator set the registry's `data.output = true`. The output is a read of the data (a script
+that prints file names or records prints users' data), and the gate catches secrets, not
+personal data. Without it, the box gets the exit code, the time, the change in free space and
+the outcome. So **print counts, not records**: `compressed 412 files, 3.1 GiB → 0.8 GiB`, never
+a list of what it touched.
+
+### Outcomes
+
+| State | What it means |
+|---|---|
+| `approved` | the run goes on: the site is stopped |
+| `applied` | your command exited by itself: `exit N after S s, free space ±X; …; undo: huta data undo <id> (until …)`. The site started again (a note when it didn't report healthy, or stays stopped by `huta stop`). Also when huta was interrupted **after the exit was recorded** (`… (finished by reconcile)`) |
+| `failed` | **nothing ran**: the request did not start, the target stayed busy for 30 minutes, the release or the entry changed, the image failed its checks, the copy failed, or huta was interrupted before the container started. The site starts again. Run it again if it still makes sense |
+| `needs-human` | the command was **cut off**: its timeout, huta was interrupted while it ran (the container was killed when huta came back), or the container's end could not be confirmed (`the docker client ended (exit N) but the end of the maint container could not be confirmed; it was killed`). The site stays stopped until the operator chooses `huta start` or `huta data undo`. Tell the owner what the command does and whether it is safe to keep a half-done run |
+
+A maint is **never run again** by huta after an interruption. `huta reconcile` (or the unit's
+own clean-up) settles it by how far it got: before the container, `failed`; with the container
+started and no exit recorded, the container is killed and removed, `needs-human`, the site
+stopped; with the exit recorded (only ever after the container was confirmed gone), `applied`,
+unless a maint container of the target is there again, which is killed and makes it
+`needs-human`.
+
+### Undo
+
+`huta data undo <id>` is the operator's, on the host (ask the owner): it puts the whole volume
+back to the copy pinned before the run, comparing content (so a file the maint rewrote with
+the same size and time is put back too), with the site stopped meanwhile, then starts it
+(unless the operator had stopped it with `huta stop`). Every
+write since the copy is lost, the app's too (the site was stopped during the run, so for an
+`applied` run that is what the maint changed, plus what the app wrote after it started again).
+An interrupted undo keeps the site stopped once its restore had begun; run it again. The
+recovery point is kept 7 days after the run, then removed (an event says so).
+
+### Writing a good maint
+
+- **Idempotent.** Running it twice must be as good as once: compress only what isn't compressed
+  yet, skip what is done. A box may run it again after a timeout or a failure.
+- **It may be killed at any moment** (its timeout, a restart). Write new files beside the old
+  ones and `rename` them into place; delete the old one only after the new one is complete; let
+  SQLite do its own transactions. Then a killed run leaves the data whole, and the operator can
+  `huta start` without a second thought.
+- **It needs free room.** gzip writes the new file before it removes the old one; `VACUUM`
+  needs room about the size of the database. Set `room` to what it needs in the worst case
+  (`"0"` only for a command that frees as it goes, like deleting expired files). On a volume
+  above 98 % of its blocks huta refuses to start it unless `room` fits the free space, and
+  above 98 % of its inodes unless `room = "0"` (any new file needs an inode): free room first
+  ([steps 5–9](#5-cleanable-directories)) or ask the operator to grow `data.size`.
+- **No network, no secrets.** It can't call an API, fetch a model or reach your database
+  server; it works on the files of the volume with what is in the image. Don't read a secret
+  from the env: it isn't there.
+- **Fit the timeout.** At most 30 minutes. For a long job, make each run do a bounded batch
+  (the oldest N files) and print what is left, then run it again.
+- **Print counts, not records**, and print them as it goes: a run cut off at its timeout still
+  leaves what it printed for the operator.
+- **Exit non-zero when it failed**, so the outcome says so.
+- `cmd[0]` is a command name found in the image's `PATH` (`node`, `python`) or an absolute path
+  in the image (`/app/bin/compact`), never a relative path or anything under the data path: the
+  volume holds what the app wrote, and a maint runs code from the image only.
+- Test it on a copy first: `huta snapshot` gives you a sanitized copy for your box, and a
+  `[[diag]]` runs read-only on the last backup copy.
+
+### Limits
+
+- The registry's `data.maint` (default on) allows box runs, as it allows `rm` and `prune` in
+  cleanable directories. `data.maint_per_day` (default 12, 1..100) caps runs per target in 24
+  hours, **failures included**. The operator on the host is not capped.
+- One data operation per target at a time: a run is refused while another maint run or an
+  approved delete is being applied, and the target lock makes releases, backups and jobs wait
+  for it.
+- There is no `huta data exec` and no shell: only what a release declares runs.
+
 ## What to do next
 
 1. **Is it the app's own leftovers?** Caches, temp files, old logs, stale imports. If they sit
@@ -2386,9 +2678,10 @@ import, an old upload batch), and fix the code that left them.
    delete under the data path. Then fix the code that leaves them: delete temp files when done,
    rotate logs, cap the cache.
 2. **Can it shrink?** Compress old logs, `VACUUM` an SQLite database, recompress images. That
-   is code too: a job or a step in the app. Most shrinking needs free room first: gzip writes
-   the new file before it removes the old one, and `VACUUM` needs room the size of the database.
-   On a full disk, free room (step 1) or grow the volume (step 3) first.
+   is code too: a `[[maint]]` a box runs on demand ([step 10](#10-maint-the-repos-own-code-on-the-live-volume)),
+   a job, or a step in the app. Most shrinking needs free room first: gzip writes the new file
+   before it removes the old one, and `VACUUM` needs room the size of the database. On a full
+   disk, free room (step 1) or grow the volume (step 3) first.
 3. **Is it real growth?** Tell the owner what `du` showed and ask the operator to raise
    `data.size` in the registry (never shrink). The next release or `huta data ensure` applies it.
    The warning says how far the host disk allows.
@@ -2449,17 +2742,34 @@ Deletes outside cleanable (step 9):
 | `a release or data operation of <p>/<t> was interrupted; the operator runs huta reconcile <p> <t> first` | tell the owner |
 | at approval: `a release went live since the delete was planned; ask for the delete again` (also: `the manifest changed since planning`, `box <box> is no longer granted <p>`, `… turned off (data.rm) since planning`) | the plan is superseded; run the request again if it still makes sense |
 
-## Planned
+`huta maint` (step 10):
 
-From the plan for this feature (not available yet):
+| Answer | What to do |
+|---|---|
+| `the live release of <p>/<t> has no maint '<name>' (it has: …)` | check the name with `huta maint <p> <t>`; a new entry works once its release is live |
+| `maint is off for <p>/<t> (the registry's data.maint); ask the operator` | the operator doesn't allow box maint on this target; ask, and say why |
+| `nowhere to pin a recovery point before the maint (no [backup] on the host); ask the operator` | the host has no backup directory, so there is no undo: no run. Tell the owner |
+| `nothing is live for <p>/<t>: [[maint]] comes from the live release` | release first |
+| `the data volume of <p>/<t> is 99 % full (12.0 MiB free) and maint <name> needs 100.0 MiB free (its room); free room first …` | free room in cleanable directories (steps 5–7) or with a delete plan (step 9), or ask the operator to grow `data.size`; then run it again |
+| `the data volume of <p>/<t> has 99 % of its inodes used (812 free) and maint <name> needs room to write; remove files first …` | too many files, not too many bytes: remove files (prune a cleanable cache, a delete plan), or ask the operator to grow `data.size`. A maint that only deletes may say `room = "0"` in a release |
+| `<p>/<t> had 12 maint runs in the last 24 hours, the most the registry allows (data.maint_per_day = 12, failures included); try later or ask the operator` | wait; look at `huta maint <p> <t>` for why the earlier runs failed before you try again |
+| `a maint run of <p>/<t> is being applied (<id>); one data operation at a time …` / `an approved delete of <p>/<t> is being applied …` | wait for its outcome (`huta maint <p> <t> --result <id>`, `huta data runs`) |
+| `busy: a release, backup or job of <p>/<t> is running; try again` | wait for it, then run the same command again |
+| `a data operation of <p>/<t> is running; try again` | another `du`, `ls`, `rm` or `prune` runs; try again in a few seconds |
+| `a release or data operation of <p>/<t> was interrupted; the operator runs huta reconcile <p> <t> first` | tell the owner |
+| `a data import of <p>/<t> was interrupted; …` / `a backup copy of <p>/<t> is being rotated or pinned; try again in a minute` | tell the owner / try again |
+| `the data volume of <p>/<t> did not answer in 5 s (a backup may have it frozen); try again in a minute` | try again |
+| `box <box> is not the configured pull container; ask the operator` (or `is no longer enrolled`) | your box no longer reaches the host the way it asked; ask the operator |
+| `maint <name> of <p>/<t> did not start: …; nothing ran (run <id>)` | the host couldn't start the unit (another data operation's unit may still run); try again in a minute, tell the owner if it repeats |
+| in the outcome, `failed`: `the live release's maint <name> changed`, `a release went live since the maint was asked for`, `the copy before the maint failed: …`, `the live image: …` | nothing ran; ask again if it still makes sense (the copy failing: tell the owner) |
+| `no maint run <id> of <p>/<t>` | the id is wrong, or the run is another target's |
 
-- **`[[maint]]`** (D4): the repo's own maintenance command (compress, `VACUUM`) run on the live
-  volume with `huta maint`, with the site stopped, a recovery point pinned, and no network or
-  secrets.
-- A one-off command on the live data (D5) is deferred, and there will never be a shell.
+## Not planned
 
-Until it exists, shrinking (compressing, `VACUUM`) is code in a release (step 2) or the
-operator's work.
+A one-off command of your choosing on the live data (`huta data exec`, D5 in the plan) is
+deferred: a command a box picks, approved by one press, is arbitrary code on the live data,
+and its output is a read path. Until then a `[[maint]]` in a release does the same job. There
+will never be a shell in the live container.
 
 
 ---
@@ -3066,7 +3376,31 @@ id, when, state (`planned`, `approved`, `applied`, `failed`, `needs-human`, `rej
 `superseded`), the box, the request and its counts, then the outcome line (`deleted N files and
 M directories (… unlinked, free space +…); K changed and skipped, J missing; undo: huta data
 undo <id> (until …)`) and until when the undo copy is kept. Then the target's recent `data-rm`
-/ `data-prune` events (cleanable runs, dry runs and refusals). Read-only.
+/ `data-prune` events (cleanable runs, dry runs and refusals), then its `[[maint]]` runs with
+their outcomes. Read-only.
+
+### `huta maint <project> <target> [<name> [--wait] | --result <id>]`
+
+The live release's `[[maint]]` (request op `maint`; [Contract](contract.md#maint)):
+
+- `huta maint <p> <t>`: each entry with its argv, timeout and room; whether boxes may run them
+  (`data.maint`), how many of the day's runs are used (`data.maint_per_day`), whether output
+  reaches the box (`data.output`); then the recent runs with their outcomes. Read-only.
+- `huta maint <p> <t> <name>`: runs that entry **on the live data volume**, with no tap (the
+  owner approved the command with the release). The answer comes at once, with the run id;
+  the host then stops the site, pins a copy (undo for 7 days), runs the command without network
+  or secrets, and starts the site again. `--wait` polls every 10 s until the run ends and prints
+  its outcome (exit status 0 only for `applied`). Refused while the volume is above 98 % full
+  unless the entry's `room` fits the free space (above 98 % of its inodes unless `room = "0"`), above the day's cap, without `data.maint`,
+  while another data operation runs, a release or data operation was interrupted, or without
+  `[backup]` on the host.
+- `huta maint <p> <t> --result <id>`: one run's outcome: `applied` with the exit code, time and
+  free-space change, `failed` (nothing ran), `needs-human` (cut off; the site is stopped until
+  the operator decides) or still running. The output only where the operator set
+  `data.output = true`; otherwise it stays on the host. Exit status 0 only for `applied`.
+
+Writing one, the outcomes, the undo and every refusal: [A full data
+volume](data.md#10-maint-the-repos-own-code-on-the-live-volume).
 
 ### Services huta doesn't run (`legacy`)
 
@@ -3300,9 +3634,12 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
 | `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host` |
 | `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]` | the operator's delete: like a box's, but anywhere in the volume (no `cleanable` needed, no `data.maint`), still as the app's user, confined to the volume, never following a symlink, under the target and data locks. A cleanable directory named itself is emptied and kept; `prune ''` works on the whole volume (`lost+found` skipped; a path starting with `lost+found` is refused). A call may take 120 s (a box's: 20 s). Recorded as `data-rm` / `data-prune` with `host`; no `🧹` notice. No undo: `--dry-run` first. (A box's delete outside `cleanable` is a plan with an undo instead) |
-| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, and the recent rm/prune events |
-| `huta data undo <id>` | put a delete plan's files back (`applied` or `needs-human`): under the target and data locks, with every container of the target stopped, each file copied aside goes back where **nothing has that name now** (never replacing), with its mode (without setuid/setgid) and mtime, as the app's user; directories that are gone are made again. Prints what it put back and each path it skipped (`something has that name now`). Safe to run again. The copies are kept 7 days after the delete (`<backup dir>/<p>/<t>/undo/<id>/`), then the monitor tick removes them (event `data-undo`) |
-| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's unit runs (`--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome). Not for people |
+| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, the recent rm/prune events, and the maint runs |
+| `huta maint <project> <target> [NAME]` | as on dev: list the live release's `[[maint]]` and recent runs, or run one (the same checks, unit, copy and container; no grant, transport or day cap for the operator). Answers at once with the run id |
+| `huta data result <id>` | a maint run's outcome and its output (through the log gate; kept 24 hours, root-only, under `<state>/maint/<id>/`), whatever `data.output` says |
+| `huta data undo <id>` (a maint run) | put the whole volume back to the copy pinned before that run (`applied` or `needs-human`): under the target and data locks, the target marked stopped and its containers stopped, `restore_pin` of the run's recovery point comparing content (`rsync --checksum`), then the routed slot starts (unless `huta stop` had stopped it: the operator's stop marker is never replaced). Every write since the copy is lost. Interrupted once the restore began, the target stays stopped: run it again. The point is kept 7 days, then the monitor tick removes it (event `maint-undo`) |
+| `huta data undo <id>` (a delete plan) | put a delete plan's files back (`applied` or `needs-human`): under the target and data locks, with every container of the target stopped, each file copied aside goes back where **nothing has that name now** (never replacing), with its mode (without setuid/setgid) and mtime, as the app's user; directories that are gone are made again. Prints what it put back and each path it skipped (`something has that name now`). Safe to run again. The copies are kept 7 days after the delete (`<backup dir>/<p>/<t>/undo/<id>/`), then the monitor tick removes them (event `data-undo`) |
+| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's or a maint run's unit runs (`huta-dataop_<p>_<t>`; `--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome). Not for people |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |
@@ -3764,6 +4101,26 @@ HTML-escaped.
   starts or the outcome is written) still ends `applied`, marked `(finished by reconcile)`.
   The unit checks the plan, the box and its transport once more before it stops the site.
 
+## Maint commands in a release
+
+A release whose `app.toml` adds or changes a `[[maint]]` ([Contract](contract.md#maint)) lists
+each one in its plan on a 🛠 line with the whole command, shell-quoted (control and bidi
+characters as `\u…`), and a digest, so two different commands never look alike even when the
+Telegram message has to be cut:
+
+```
+🛠 maint compact (new, dad5d37709c8): a box may run it on the live data at any time, without a tap; the site stops while it runs. Runs node scripts/compact.js --older-than 30d; at most 10 min, needs 200.0 MiB free; no network, no secrets; a copy is pinned first (undo for 7 days)
+```
+
+A removed one shows `🛠 maint compact removed`. Such a plan is `infra`: it always waits for
+the owner's tap, and an offered one-tap ↩️ rollback never covers it. **This tap is the only
+approval the command gets**: once that release is live, a granted box runs it on the live data
+whenever it likes (`huta maint`), up to the registry's `data.maint_per_day`, with no further
+message to approve. So read the command as you would a migration. Each run then sends the owner
+a plain notice (`🛠 maint compact on shop/prod (box dev, run 92fa18ca): applied: …`); a run cut
+off at its timeout sends `⚠️ 🛠 maint … needs a human: …; the site stays STOPPED`, with the two
+ways on (`huta start <p> <t>` or `huta data undo <id>`).
+
 ## Notifications
 
 Configured by the operator, all available:
@@ -3904,6 +4261,14 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
   tap: the site stops briefly, the files are copied aside, then deleted, and the operator can
   undo it for 7 days (`huta data runs` follows it). Run it with `--dry-run` first. Prefer
   `cleanable` for anything the app makes again;
+- `huta maint <project> <target> [name]`: lists the live release's `[[maint]]`, or runs one on
+  the live data volume, where the operator allows it (`data.maint`): no tap, since the owner
+  approved the command with the release, but the site stops while it runs, a copy is pinned
+  first (the operator can undo it for 7 days), and it has no network and no secrets. Its output
+  reaches you only where the operator set `data.output = true`. Use it for shrinking that needs
+  the app's logic (compress, `VACUUM`), not for reading data: print counts, not records. A run
+  cut off at its timeout leaves the site **stopped** for the owner: keep maint commands short,
+  idempotent and safe to kill;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
   `huta logs` and `huta crashes` with that name;
 - `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
@@ -3911,7 +4276,8 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 
 You never get a shell, Docker access or the data directory (`du` and `ls` show sizes and
 names, never contents; `rm` and `prune` remove at once only in `cleanable` directories, and
-anywhere else only after the owner's tap, with a copy aside first). Raw data export exists on the
+anywhere else only after the owner's tap, with a copy aside first; `huta maint` runs only the
+commands a release the owner approved declares). Raw data export exists on the
 host only: the owner runs `sudo huta data export` and decides what to hand over.
 
 ## Data snapshots
@@ -3959,7 +4325,10 @@ Ask the human, and stop, when:
 - a one-writer release ended `needs-human` after its switch: the human decides whether to roll
   back (`huta rollback`), because the data was already written by the new release;
 - a DNS record or certificate is missing (`huta edge` is the operator's step);
-- a plan expired or was superseded more than once (something is changing prod in between).
+- a plan expired or was superseded more than once (something is changing prod in between);
+- a `huta maint` run ended `needs-human`: the site is stopped. Tell the owner what the command
+  does and how far it got, and whether keeping its work (`huta start`) is safe or the copy
+  should go back (`huta data undo <id>`). Don't run maint again meanwhile.
 
 Do not work around a refusal by changing what the check looks at. Fix the cause.
 
@@ -4058,6 +4427,22 @@ with `/`, `status` is an int, `headers`/`request_headers` are tables of one-line
 use OnCalendar syntax (`hourly`, `*-*-* 03:10:00`, `*:0/15`); test with
 `systemd-analyze calendar '<expr>'`. **`… fires more often than every 5 minutes`**: the minimum
 interval is 5 minutes.
+
+**`ConfigError: app.toml: maint compact: cmd[0] '/data/bin/compact' lies on the data volume (/data); a maint runs code from the image, never from the data`**:
+`[[maint]]` runs code from the image only: put the script in the image and name it there
+(`/app/bin/compact`), or name the interpreter (`["node", "scripts/compact.js"]`).
+**`… cmd[0] 'bin/compact' is relative; give a command name (found in the image's PATH) or an absolute path`**:
+a relative path would resolve against the working directory, which may be the data path.
+
+**`ConfigError: app.toml: [[maint]] needs [state] kind = "data" (it runs on the target's data volume)`**:
+maint is for data volumes; with Postgres, shrinking is SQL in a job or a migration.
+**`ConfigError: app.toml: maint compact: component worker mounts no data (components.worker.data); a maint runs on the data volume`**:
+name the component that mounts the data, or leave `component` out (the public one).
+**`… [[maint]] is a list of at most 10 entries`**, **`maint[0]: name must be a unique lowercase name`**,
+**`maint compact: cmd must be an argv list of 1..64 strings (no shell)`**,
+**`maint compact.timeout: 45m is out of range`** (at most `30m`), **`maint compact.room ("0" for none): size like '512m' or '2g'`**,
+**`maint[0]: keys are name, cmd, timeout, room, component`**: fix the entry as the message says
+([Contract](contract.md#maint)).
 
 **`RecipeError: sha256:…: the image declares VOLUME ['/data']`**: remove `VOLUME` from the
 Dockerfile (and from base images you control). Persistent data is the target's data volume.
@@ -4366,6 +4751,88 @@ files back (`huta data undo`) or keep it so.
 **The site was down for a moment after the owner approved**: expected. Every container of the
 target stops while the files are copied aside and deleted, so nothing writes meanwhile, and
 starts again after. If the operator had stopped the target (`huta stop`), it stays stopped.
+
+### `huta maint`
+
+**`ConfigError: the live release of myapp/prod has no maint 'compact' (it has: vacuum)`**:
+the name is wrong, or the release that adds it isn't live yet (`huta maint myapp prod` lists
+what is live).
+
+**`ConfigError: maint is off for myapp/prod (the registry's data.maint); ask the operator`**:
+the operator doesn't allow box maint (nor `rm`/`prune` in cleanable) on this target. Ask, and
+say which command and why.
+
+**`ConfigError: nowhere to pin a recovery point before the maint (no [backup] on the host); ask the operator`**:
+a maint always pins a copy first, for the undo; without a backup directory there is none.
+Tell the owner.
+
+**`ConfigError: the data volume of myapp/prod is 99 % full (12.0 MiB free) and maint compact needs 100.0 MiB free (its room); free room first (huta data rm|prune in cleanable directories) or ask the operator to grow data.size`**:
+above 98 % a run starts only when its `room` fits. Free room first (cleanable `rm`/`prune`, a
+delete plan), or ask the operator to grow `data.size`. A maint that frees as it goes
+(deleting expired files) can say `room = "0"` in a release.
+
+**`ConfigError: the data volume of myapp/prod has 99 % of its inodes used (812 free) and maint compact needs room to write; remove files first (huta data rm|prune in cleanable directories) or ask the operator to grow data.size (a maint that only deletes can say room = "0")`**:
+the volume is out of files, not bytes: every file a maint writes needs an inode. Remove files
+(prune a cleanable cache, a delete plan) or ask the operator to grow the volume.
+
+**`ConfigError: myapp/prod had 12 maint runs in the last 24 hours, the most the registry allows (data.maint_per_day = 12, failures included); try later or ask the operator`**:
+every run counts, failed ones too. Look at `huta maint myapp prod` for why earlier runs failed
+before trying again.
+
+**`ConfigError: a maint run of myapp/prod is being applied (92fa18ca); one data operation at a time (huta data runs myapp prod)`**
+(or `an approved delete of myapp/prod is being applied …`): wait for its outcome
+(`huta maint myapp prod --result 92fa18ca`).
+
+**`ConfigError: busy: a release, backup or job of myapp/prod is running; try again`**,
+**`a data operation of myapp/prod is running; try again`**, **`a backup copy of myapp/prod is
+being rotated or pinned; try again in a minute`**, **`the data volume of myapp/prod did not
+answer in 5 s …`**: try again in a minute.
+
+**`ConfigError: a release or data operation of myapp/prod was interrupted; the operator runs huta reconcile myapp prod first`**
+/ **`a data import of myapp/prod was interrupted; …`**: tell the owner.
+
+**`ConfigError: box dev is not the configured pull container; ask the operator`** (or `is no
+longer enrolled`): the box must still reach the host the way it asked; it is checked again in
+the unit before anything stops.
+
+**`ConfigError: maint compact of myapp/prod did not start: …; nothing ran (run 92fa18ca)`**:
+the host couldn't start the run's unit (another data operation's unit may still be ending). It
+counts against the day's runs. Try again in a minute; tell the owner if it repeats.
+
+**`ConfigError: no maint run 92fa18ca of myapp/prod`**: a wrong id, or another target's run.
+
+**The run ended `failed`** (`the live release's maint compact changed`, `a release went live
+since the maint was asked for`, `the target stayed busy … for 30 minutes`, `the copy before the
+maint failed: …`, `the live image: …`, `interrupted before the maint command ran`, each `;
+nothing ran`): your command never started and the site runs again. Ask again if it still
+makes sense; a failing copy is the owner's to look at.
+
+**The run ended `applied` with `exit 1`**: your command ran and exited non-zero by itself.
+huta started the site again. Read why with `huta maint <p> <t> --result <id>` (the output only
+with `data.output = true`; otherwise ask the operator for `huta data result <id>`), fix the
+command in a release, and run it again: it must be idempotent.
+
+**The run ended `needs-human`: `killed after its 10 min timeout; the site stays STOPPED …`**
+(or `huta stopped while the maint command ran; it was killed`): the command was cut off, so
+the data may be half done, and the site stays stopped. Tell the owner what the command does
+and whether its work is safe to keep: the operator runs `huta start <p> <t>` (keep it) or
+`huta data undo <id>` (the volume back to the copy taken before it, then start). Then make the
+command fit its timeout (smaller batches) in a release.
+
+**The run ended `needs-human`: `the docker client ended (exit 125) but the end of the maint container could not be confirmed; it was killed`**:
+the host lost sight of the container (the Docker client was killed, Docker returned its own
+error, or the container was still there afterwards), so it can't tell whether your command
+finished. It treated it as a cut-off run: the site stays stopped for the operator, as after a
+timeout.
+
+**`output: kept on the host only (the registry's data.output is off)`**: the output of a
+maint is a read of the data, so by default only the operator sees it (`huta data result <id>`,
+24 hours). Print counts, so the exit code and the free-space change tell you enough; ask the
+operator for `data.output = true` if you need the lines.
+
+**The site was down while a maint ran**: expected. Every maint stops every container of the
+target, even where two writers are allowed, because the command has the live volume and the
+app must not touch it meanwhile.
 
 ## Transport errors
 

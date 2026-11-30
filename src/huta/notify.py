@@ -267,7 +267,7 @@ def render(st: S.Store, rid: str) -> str:
     budget = SNAPSHOT_TEXT       # all 📦 lines together, so the message stays under 4096
     for c in p.get("changes", []):
         # Secret-bearing jobs, Cloudflare publishing, snapshot commands: always shown.
-        if c.startswith("📦"):         # commands in full when they fit, else said where
+        if c.startswith(("📦", "🛠")):  # commands in full when they fit, else said where
             head = c.split("): ", 1)[0] + "): "      # name, new/changed, digest: always whole
             room = max(len(head) + 20, min(900, budget))
             budget -= min(len(c), room)
