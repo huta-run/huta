@@ -205,6 +205,12 @@ def maint(t: Target) -> bool:
     return bool((t.data or {}).get("maint", True))
 
 
+def rm(t: Target) -> bool:
+    """Whether boxes may ask the owner to delete outside the cleanable directories, each delete
+    a plan with an undo (registry data.rm, default true; docs/PLAN-data-files.md, D3)."""
+    return bool((t.data or {}).get("rm", True))
+
+
 def warn_at(t: Target) -> int:
     """The percent of blocks or inodes that sends the data warning (registry data.warn)."""
     return int((t.data or {}).get("warn", WARN_DEFAULT))

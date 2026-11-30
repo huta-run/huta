@@ -22,6 +22,7 @@ Invariants (check):
 import json
 import os
 import unittest
+from pathlib import Path
 
 from tests._util import app_toml
 from tests.fakehost import CRASH_EXIT, FakeHost
@@ -776,3 +777,159 @@ class BoxEnvApply(unittest.TestCase):
                         self.recover()
                         self.check(outcome == LIVE)
                         self.doCleanups()
+
+
+class DataDeleteCrash(unittest.TestCase):
+    """An approved delete outside the cleanable directories (docs/PLAN-data-files.md, D3),
+    killed after every durable step of its unit: the phase records, each container stopped,
+    each copy aside, the copied list, each unlink, the slot started, the plan's outcome. Then
+    reconcile (twice), and the invariants: the plan is never left approved, no phase is left,
+    the routed slot runs, no file is gone from the volume without its undo copy, a failed plan
+    has deleted nothing and kept no copy; and `huta data undo` then gives back every file.
+    UndoCrash kills `huta data undo` the same way."""
+
+    def fixture(self):
+        from contextlib import ExitStack
+        from unittest import mock
+        from huta import datafs as F, dataop as DO
+        from tests.test_data_rm import Fixture
+        stack = ExitStack()
+        f = Fixture(stack, inline_children=True)
+        host = f.h
+
+        def wrap(obj, name, label):
+            real = getattr(obj, name)
+
+            def g(*a, **k):
+                out = real(*a, **k)
+                host._op(label(a, out) if callable(label) else label)
+                return out
+            stack.enter_context(mock.patch.object(obj, name, g))
+        wrap(F, "_copy_one", lambda a, out: f"copy {a[2]['p']}: {out}")
+        wrap(F, "_unlink_one", lambda a, out: f"unlink {a[3]['p']}: {out}")
+        wrap(F, "_put_one", lambda a, out: f"put back {a[2]['p']}: {out}")
+        wrap(DO, "_write_new", lambda a, out: f"wrote {Path(a[0]).name}")
+        wrap(DO, "_make_undo", "undo dir made")
+        wrap(S.Store, "plan_transition", lambda a, out: f"plan {a[3]}")
+        return stack, f
+
+    def planned(self):
+        stack, f = self.fixture()
+        before = f.contents()
+        pid = f.plan()
+        f.approve(pid)
+        return stack, f, pid, before
+
+    def run_op(self, f, pid):
+        from huta import dataop as DO
+        st = f.h.store()
+        try:
+            DO.run_op(f.h.platform, f.registry, st, pid, lambda _m: None)
+        finally:
+            st.db.close()
+
+    def undo(self, f, pid):
+        from huta import dataop as DO
+        st = f.h.store()
+        try:
+            DO.undo(f.h.platform, f.registry, st, pid, lambda _m: None)
+        finally:
+            st.db.close()
+
+    def state(self, f, pid):
+        st = f.h.store()
+        try:
+            return st.plan_row(pid)["state"]
+        finally:
+            st.db.close()
+
+    def check(self, f, pid, before, where):
+        from huta import dataop as DO
+        state = self.state(f, pid)
+        self.assertIn(state, ("applied", "failed", NH), f"{where}: plan left {state}")
+        self.assertIsNone(recipe._phase_get(f.h.platform, f.t), f"{where}: phase file left")
+        self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: the routed slot")
+        for c in f.h.containers(f.t):
+            want = "unless-stopped" if c["labels"]["run.huta.slot"] == "a" else "no"
+            self.assertEqual(c["restart"], want, f"{where}: restart policy")
+        undo = DO.undo_dir(f.h.platform, "notes", "prod", pid) / "files"
+        now = f.contents()
+        for rel, content in before.items():
+            if now.get(rel) == content:
+                continue
+            p = undo / rel
+            got = ("-> " + os.readlink(p)) if p.is_symlink() else (
+                p.read_bytes() if p.is_file() else None)
+            self.assertEqual(got, content, f"{where}: {rel} deleted without its undo copy")
+        if state == "failed":
+            self.assertEqual(now, before, f"{where}: a failed delete removed something")
+            self.assertFalse(undo.parent.exists(), f"{where}: a failed delete kept its copy")
+        if state == "applied":
+            self.assertEqual(now, {}, f"{where}: applied but files are left")
+
+    def clean_steps(self, fn):
+        stack, f, pid, before = self.planned()
+        try:
+            base = len(f.h.ops())
+            fn(f, pid)
+            return f.h.ops()[base:]
+        finally:
+            stack.close()
+
+    def test_clean_run(self):
+        steps = self.clean_steps(self.run_op)
+        self.assertTrue(any(s.startswith("copy ") for s in steps), steps)
+        self.assertTrue(any(s.startswith("unlink ") for s in steps), steps)
+        self.assertEqual(steps[-2:], ["plan applied", "phase cleared"], steps)
+
+    def test_crash_after_every_step(self):
+        steps = self.clean_steps(self.run_op)
+        for k, step in shard(steps):
+            where = f"crash after step {k} ({step})"
+            with self.subTest(step=where):
+                stack, f, pid, before = self.planned()
+                try:
+                    base = len(f.h.ops())
+                    code, err = f.h.in_child(lambda: self.run_op(f, pid), base + k)
+                    self.assertEqual(code, CRASH_EXIT, f"{where}: child ended early\n{err}")
+                    f.h.reconcile(f.project, f.t)
+                    self.check(f, pid, before, where)
+                    state = self.state(f, pid)
+                    f.h.reconcile(f.project, f.t)
+                    self.assertEqual(self.state(f, pid), state, f"{where}: second reconcile")
+                    self.check(f, pid, before, f"{where}, reconciled twice")
+                    if state in ("applied", NH):
+                        self.undo(f, pid)
+                        self.assertEqual(f.contents(), before, f"{where}: undo")
+                        self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: after undo")
+                finally:
+                    stack.close()
+
+    def deleted_then(self, fn):
+        def go(f, pid):
+            self.run_op(f, pid)
+            fn(f, pid)
+        return go
+
+    def test_undo_crash_after_every_step(self):
+        steps = self.clean_steps(self.deleted_then(lambda f, pid: None))
+        n_run = len(steps)
+        steps = self.clean_steps(self.deleted_then(self.undo))[n_run:]
+        self.assertTrue(any(s.startswith("put back ") for s in steps), steps)
+        for k, step in shard(steps):
+            where = f"undo: crash after step {k} ({step})"
+            with self.subTest(step=where):
+                stack, f, pid, before = self.planned()
+                try:
+                    self.run_op(f, pid)
+                    base = len(f.h.ops())
+                    code, err = f.h.in_child(lambda: self.undo(f, pid), base + k)
+                    self.assertEqual(code, CRASH_EXIT, f"{where}: child ended early\n{err}")
+                    f.h.reconcile(f.project, f.t)
+                    self.assertIsNone(recipe._phase_get(f.h.platform, f.t), f"{where}: phase")
+                    self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: routed slot")
+                    self.assertEqual(self.state(f, pid), "applied", where)
+                    self.undo(f, pid)                       # run again: it skips what is back
+                    self.assertEqual(f.contents(), before, f"{where}: undo again")
+                finally:
+                    stack.close()

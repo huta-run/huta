@@ -95,18 +95,21 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 - `huta data du <project> <target> [DIR]`: what fills the data volume, directory sizes and file
   counts; `huta data ls` lists one directory's files where the operator set `browse = "files"`
   ([A full data volume](data.md)). Read-only, walked as the app's user;
-- `huta data rm|prune <project> <target> …`: frees room, but only inside the `cleanable`
-  directories the live release's `app.toml` declares (the owner approved them with that
-  release) and where the operator allows it (`data.maint`). Removed as the app's user, inside
-  the volume; the owner gets a `🧹` notice. Run it with `--dry-run` first;
+- `huta data rm|prune <project> <target> …`: frees room. Inside the `cleanable` directories
+  the live release's `app.toml` declares (the owner approved them with that release), where the
+  operator allows it (`data.maint`), at once: removed as the app's user, inside the volume; the
+  owner gets a `🧹` notice. Anywhere else (`data.rm`), as a plan the owner approves with one
+  tap: the site stops briefly, the files are copied aside, then deleted, and the operator can
+  undo it for 7 days (`huta data runs` follows it). Run it with `--dry-run` first. Prefer
+  `cleanable` for anything the app makes again;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
   `huta logs` and `huta crashes` with that name;
 - `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
   after the owner approves it ([below](#data-snapshots)).
 
 You never get a shell, Docker access or the data directory (`du` and `ls` show sizes and
-names, never contents; `rm` and `prune` remove only in `cleanable` directories, and deleting
-anywhere else from a box is *planned*: a plan the owner approves, with an undo). Raw data export exists on the
+names, never contents; `rm` and `prune` remove at once only in `cleanable` directories, and
+anywhere else only after the owner's tap, with a copy aside first). Raw data export exists on the
 host only: the owner runs `sudo huta data export` and decides what to hand over.
 
 ## Data snapshots

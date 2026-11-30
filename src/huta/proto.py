@@ -49,9 +49,14 @@ kernel (the socket peer's uid).
    "paths": ["cache/thumbs/", "tmp/x.part"] [, "dry_run": true]}
   {"v": 1, "id": "...", "op": "data", "project": "hello", "target": "prod", "action": "prune",
    "dir": "logs/", "older_than": "14d" [, "glob": "*.log", "dry_run": true]}
-                       (D2: only inside the live release's [state] cleanable directories and
-                        with the registry's data.maint; D3's deletes elsewhere and D4's maint
-                        are planned)
+                       (D2: inside the live release's [state] cleanable directories, with the
+                        registry's data.maint: removed at once. D3: when every path is outside
+                        them, with the registry's data.rm: a plan the owner approves, answered
+                        with its id ("plan"); a request mixing both is refused. D4's maint is
+                        planned)
+  {"v": 1, "id": "...", "op": "data", "project": "hello", "target": "prod", "action": "runs"}
+                       (D3: the target's delete plans and their outcomes, newest first, and the
+                        recent rm/prune events)
 
 Every answer carries "huta": the host's installed revision, so a client can tell it is outdated.
 """
@@ -87,9 +92,9 @@ FIELDS = {
     "env": {"project", "target", "action"},          # a target's box env (docs/PLAN-box-env.md)
     "data": {"project", "target", "action"},         # du|ls of the data volume (datause.py)
 }
-DATA_ACTIONS = {"du", "ls", "rm", "prune"}
+DATA_ACTIONS = {"du", "ls", "rm", "prune", "runs"}
 DATA_ONLY = {"du": {"dir", "depth"}, "ls": {"dir"}, "rm": {"paths", "dry_run"},
-             "prune": {"dir", "older_than", "glob", "dry_run"}}
+             "prune": {"dir", "older_than", "glob", "dry_run"}, "runs": set()}
 MAX_DATA_PATHS = 100
 ENV_ACTIONS = {"set": {"values"}, "rm": {"names"}, "discard": set(), "list": set(),
                "apply": set(), "check": {"batch"}}

@@ -7,7 +7,8 @@ There are two ways for the owner to approve a plan, and both run the same checks
 
 - **one tap in Telegram** (available when the operator has turned the buttons on): **✅ Deploy**
   or **❌ Reject** on the release's message in the configured Telegram topic (**✅ Send** for a
-  [data snapshot](#data-snapshots));
+  [data snapshot](#data-snapshots), **✅ Delete (copied aside first)** for a
+  [data delete](#data-deletes-outside-cleanable));
 - **the host's command line** (always works, and is the fallback):
   `sudo huta approve <release>` or `sudo huta reject <release>`.
 
@@ -64,7 +65,9 @@ nothing you don't trust as much as an approver. Planned: a receiver that only hu
 own bot token, readable by root only), so presses don't pass through the chat agent at all.
 For a [data snapshot](#data-snapshots) the same limit means: a forged ✅ Send press can send
 one artifact that is already prepared, validated and bound by its hash, and only to the box
-that asked for it. Nothing else.
+that asked for it. Nothing else. For a [data delete](#data-deletes-outside-cleanable): a forged
+press can delete only the entries of that plan's manifest, bound by its hash, and only after
+they were copied aside (the operator's `huta data undo` puts them back for 7 days).
 
 Operator setup (not something you do): `[telegram] history_chat` (and `history_thread`),
 `owner_id`, `relay_user` and `buttons = true` in the host's `huta.toml`. Install the relay plugin
@@ -175,6 +178,42 @@ last, escaped, as `box says: …`, so it can't pose as a huta line.
 - The message is edited as the snapshot moves: delivered, rejected, expired, and
   `🗑 deleted from the host` at the end.
 - A forged press can send only this artifact to this box (see the known limit above).
+
+## Data deletes outside cleanable
+
+A box's `huta data rm` or `huta data prune` whose paths all lie outside the live release's
+`[state] cleanable` directories ([A full data volume](data.md#9-deletes-outside-cleanable-the-owners-tap-and-an-undo))
+becomes a plan of kind `data-rm`. The host walked the paths first, as the app's user, and wrote
+a manifest of every entry (path, type, device, inode, size, mtime; at most 20 000); the plan
+holds its sha256. One open delete plan per target.
+
+The history message is titled `🗑 DATA DELETE` and carries **✅ Delete (copied aside first)** /
+**❌ Reject** (or `sudo huta approve <id>` / `sudo huta reject <id>`; no `--confirm-data-loss`,
+since there is an undo). Its first line is the warning:
+
+```
+⚠️ DATA DELETE shop → prod: 1 240 files, 3.1 GiB, largest uploads/tmp-import/batch-2026-10.zip, …; manifest 5be0f1c2a9d4; the site stops for the delete; the files are copied aside first (undo: huta data undo 7c1e09a2)
+```
+
+then the box that asked and its request, and up to 10 paths, largest first, each through the
+log gate (secrets redacted, `log_drop` withheld, control and bidi characters as `\u…`) and
+HTML-escaped.
+
+- The plan expires after 30 minutes, as any plan.
+- Approval re-checks, under the target lock: the same release is live, the registry's
+  `data.rm` still allows it, the box is still in the project's `boxes` and still reaches the
+  host over the transport it asked on (pull: the configured container; push: still enrolled,
+  as for snapshots), the host has
+  `[backup]`, and the manifest file still has its hash. If anything changed, the plan is
+  superseded and the box asks again.
+- Then the delete runs in its own systemd unit (`huta-dataop_<p>_<t>`), so the approval
+  answers at once: the site stops, every entry that still matches is copied aside into the
+  host's backup directory, only those are deleted, and the site starts again. The message is
+  edited with the outcome: `✅ applied — deleted N files …; undo: huta data undo <id> (until
+  …)`, `failed` (nothing was deleted) or `needs-human` (interrupted or failed while deleting;
+  the undo copy holds every matched file). A crash after the delete completed (while the site
+  starts or the outcome is written) still ends `applied`, marked `(finished by reconcile)`.
+  The unit checks the plan, the box and its transport once more before it stops the site.
 
 ## Notifications
 

@@ -1,7 +1,9 @@
 """Reading a target's data volume for a dev box (docs/PLAN-data-files.md, D1): `statvfs` with a
 deadline, and the confined walker behind `huta data du|ls`. D2 adds the confined deleter behind
-`huta data rm|prune` (clean() below: the same child, the same confinement); D3 (planned) reuses
-both.
+`huta data rm|prune` (clean() below: the same child, the same confinement). D3 reuses both for
+deletes the owner approves: manifest() lists exactly what a request covers, copy_aside() copies
+those entries out of the volume into huta's undo tree, delete_exact() unlinks only entries that
+still match the manifest and have their copy, and put_back() is the operator's undo.
 
 Why a forked child for each read: a volume a backup has frozen (`fsfreeze`) blocks `statvfs`
 and every lookup until it thaws, so a read must never run in huta's own process without a
@@ -64,7 +66,7 @@ SYS_OPENAT2 = 437
 RESOLVE_NO_XDEV, RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS, RESOLVE_BENEATH = 0x01, 0x02, 0x04, 0x08
 RESOLVE = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-PR_SET_DUMPABLE, PR_SET_NO_NEW_PRIVS = 4, 38
+PR_SET_DUMPABLE, PR_SET_NO_NEW_PRIVS, PR_SET_PDEATHSIG = 4, 38, 1
 
 
 class _OpenHow(ctypes.Structure):
@@ -104,28 +106,64 @@ def check_rel(path: str) -> list[str]:
 
 # ------------------------------------------------------------------ a child with a deadline
 
+_KILLED: set[int] = set()        # children killed at their deadline and not reaped yet
+_KILLED_LOCK = threading.Lock()
+
+
 def _reap(pid: int) -> None:
     """Collect a killed child. One stuck in a frozen filesystem dies only when it thaws: a
-    daemon thread waits for it, so no zombie is left behind and nothing here blocks."""
+    daemon thread waits for it, so no zombie is left behind and nothing here blocks. Until it
+    is reaped its pid stays in _KILLED (children_gone)."""
     try:
         if os.waitpid(pid, os.WNOHANG)[0]:
             return
     except ChildProcessError:
         return
+    with _KILLED_LOCK:
+        _KILLED.add(pid)
 
     def wait():
         try:
             os.waitpid(pid, 0)
         except ChildProcessError:
             pass
+        with _KILLED_LOCK:
+            _KILLED.discard(pid)
     threading.Thread(target=wait, daemon=True, name="huta-datafs-reap").start()
 
 
-def in_child(fn, timeout: float, confine=None) -> dict:
+def children_gone(timeout: float = 60) -> bool:
+    """Every child this process killed at a deadline has ended (reaped), waiting up to
+    timeout seconds. A caller that stopped the writers must not start them again while a
+    killed child may still be writing or deleting on the volume (D3 undo, the delete unit)."""
+    end = time.monotonic() + timeout
+    while True:
+        with _KILLED_LOCK:
+            if not _KILLED:
+                return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.2)
+
+
+def _die_with_parent(parent: int) -> None:
+    """In the child, after the uid drop (a credential change clears the parent-death signal):
+    SIGKILL when the parent dies, and leave now if it already has (then nobody holds the locks
+    this child works under)."""
+    if _LIBC.prctl(PR_SET_PDEATHSIG, ctypes.c_ulong(signal.SIGKILL), ctypes.c_ulong(0),
+                   ctypes.c_ulong(0), ctypes.c_ulong(0)) != 0:
+        os._exit(3)
+    if os.getppid() != parent:
+        os._exit(3)
+
+
+def in_child(fn, timeout: float, confine=None, max_answer: int = ANSWER_MAX) -> dict:
     """Run fn() in a forked child; its dict comes back as JSON over a pipe. None-free: a
     child that dies, answers garbage or misses the deadline is a DataFsError. confine(w) runs
-    first in the child (closing fds, giving up rights) and gets the pipe's write end."""
+    first in the child (closing fds, giving up rights) and gets the pipe's write end.
+    max_answer: the bytes of JSON it may send (a D3 manifest is larger than a du)."""
     r, w = os.pipe()
+    parent = os.getpid()
     with warnings.catch_warnings():
         # A thread left behind by an abandoned Telegram or HTTP call makes Python warn about
         # fork. The child only makes system calls through modules loaded before the fork
@@ -139,6 +177,7 @@ def in_child(fn, timeout: float, confine=None) -> dict:
             os.close(r)
             if confine is not None:
                 confine(w)
+            _die_with_parent(parent)
             out = json.dumps(fn(), ensure_ascii=True).encode()
         except DataFsError as e:
             out = json.dumps({"error": str(e)}).encode()
@@ -166,7 +205,7 @@ def in_child(fn, timeout: float, confine=None) -> dict:
             chunk = os.read(r, 1 << 16)
             if not chunk:
                 done = True
-            elif len(buf) + len(chunk) > ANSWER_MAX:
+            elif len(buf) + len(chunk) > max_answer:
                 break
             else:
                 buf += chunk
@@ -237,19 +276,26 @@ def close_fds(w: int) -> None:
     os.closerange(w + 1, max(top, min(limit, 1 << 20)))
 
 
-def _confine(root: str, uid: int, dev: int | None, keep: dict, cpu: int = SECONDS + SLACK):
+def _confine(root: str, uid: int, dev: int | None, keep: dict, cpu: int = SECONDS + SLACK,
+              other: str | None = None, write: bool = False):
     """What the child does before it reads anything the app made (the module docstring's
     steps 1–3). The mount fd is opened as root (its parent directory is root-only) and kept
-    in keep["fd"]. cpu: the CPU seconds it may use (a delete's budget is longer than a walk's)."""
+    in keep["fd"]. cpu: the CPU seconds it may use (a delete's budget is longer than a walk's).
+    other (D3): a directory of huta's undo tree, opened as root too and kept in keep["dst"]; its
+    parents are root-only, so the child reaches it only through that fd, and writes in it as
+    the project's uid (the directory is the project's). write: lift the no-file-writes limit
+    (copy_aside and put_back write files; everything else only reads or unlinks)."""
     def confine(w: int) -> None:
         close_fds(w)
         fd = os.open(root, DIR_FLAGS)
         if dev is not None and os.fstat(fd).st_dev != dev:
             raise DataFsError("the mount point is not the data volume")
+        dst = os.open(other, DIR_FLAGS) if other is not None else None
         _prctl(PR_SET_DUMPABLE, 0)
         _prctl(PR_SET_NO_NEW_PRIVS, 1)
+        fsize = resource.getrlimit(resource.RLIMIT_FSIZE)[1] if write else 0
         for res, v in ((resource.RLIMIT_NOFILE, MAX_NEST + 32), (resource.RLIMIT_CORE, 0),
-                       (resource.RLIMIT_FSIZE, 0), (resource.RLIMIT_CPU, cpu),
+                       (resource.RLIMIT_FSIZE, fsize), (resource.RLIMIT_CPU, cpu),
                        (resource.RLIMIT_AS, 1 << 30)):
             resource.setrlimit(res, (v, v))
         if os.geteuid() == 0:
@@ -261,6 +307,8 @@ def _confine(root: str, uid: int, dev: int | None, keep: dict, cpu: int = SECOND
             # A uid change resets dumpability to fs.suid_dumpable: set it again.
             _prctl(PR_SET_DUMPABLE, 0)
         keep["fd"] = fd
+        if dst is not None:
+            keep["dst"] = dst
     return confine
 
 
@@ -851,3 +899,630 @@ def clean(root, mode: str, items: list[dict], older_than: int | None = None,
     return in_child(run, seconds + SLACK,
                     confine=_confine(str(root), uid if uid is not None else -1, dev, keep,
                                      cpu=int(seconds) + SLACK))
+
+
+# ------------------------------------------------------------------ deletes the owner approves (D3)
+# A box's rm or prune outside the cleanable directories becomes a plan. manifest() lists what
+# it covers, exactly (each entry's path, type, dev, ino, size and mtime_ns); after the owner's
+# tap, with the writers stopped, copy_aside() copies every entry that still matches into huta's
+# undo tree and delete_exact() unlinks only entries that still match and whose copy is there.
+# put_back() is the operator's `huta data undo`. All four run in the confined child, as the
+# project's uid: the copies are made and read with the app's own rights, through fds, and the
+# undo tree's directory is the project's (its parents are root-only: the child reaches it only
+# through the fd opened before the drop).
+
+MANIFEST_ENTRIES = 20_000        # entries one approved delete may list; more: "narrow it"
+MANIFEST_ANSWER = 64 << 20       # bytes of JSON a manifest walk may send back
+COPY_SECONDS = 2 * 3600          # the copy aside (the unit's RuntimeMaxSec covers both)
+DELETE_SECONDS = 1800
+CHUNK = 1 << 20
+TOO_MANY = (f"the request covers more than {MANIFEST_ENTRIES:,} entries".replace(",", " ")
+            + "; narrow it (a deeper path, or prune with --older-than or --name)")
+
+
+def entry_of(path: tuple | list, s: os.stat_result) -> dict:
+    """One manifest entry: the exact relative path (names as the filesystem has them) and the
+    identity the later steps compare."""
+    return {"p": "/".join(path), "t": _kind(s.st_mode), "dev": s.st_dev, "ino": s.st_ino,
+            "size": s.st_size, "mtime_ns": s.st_mtime_ns, "blocks": s.st_blocks,
+            "mode": stat.S_IMODE(s.st_mode)}
+
+
+def same(s: os.stat_result, e: dict) -> bool:
+    """The entry is still what the manifest lists: type, dev and ino; for a file or symlink
+    also size and mtime_ns (a directory's own size and mtime change as its content goes). The
+    same inode rewritten with the same size and mtime would still match."""
+    if _kind(s.st_mode) != e["t"] or s.st_dev != e["dev"] or s.st_ino != e["ino"]:
+        return False
+    return e["t"] == "d" or (s.st_size == e["size"] and s.st_mtime_ns == e["mtime_ns"])
+
+
+class _Manifest:
+    """What one rm or prune would remove: files and symlinks, then each directory after its
+    content when everything in it is listed (so it would end up empty). A fifo, socket or
+    device is never listed (counted as other), and keeps its directory."""
+
+    def __init__(self, mode: str, dev: int, cutoff: float | None, glob: str | None,
+                 cap: int, end: float):
+        self.mode, self.dev, self.cutoff, self.glob, self.cap, self.end = \
+            mode, dev, cutoff, glob, cap, end
+        self.out: list[dict] = []
+        self.missing = self.other = self.kept = self.other_fs = self.deep = 0
+        self.errors: dict[str, int] = {}
+
+    def err(self, kind: str) -> None:
+        self.errors[kind] = self.errors.get(kind, 0) + 1
+
+    def add(self, path, s) -> None:
+        if len(self.out) >= self.cap:
+            raise DataFsError(TOO_MANY)
+        self.out.append(entry_of(path, s))
+
+    def wanted(self, name: str, s: os.stat_result) -> bool:
+        if self.mode == "rm":
+            return True
+        if s.st_mtime >= self.cutoff:
+            return False
+        return self.glob is None or fnmatch.fnmatchcase(name, self.glob)
+
+    def walk(self, fd: int, path: tuple, depth: int) -> bool:
+        """List what the directory fd holds. True when every entry in it is listed."""
+        if time.monotonic() > self.end:
+            raise DataFsError(f"the walk took longer than {SECONDS} s; narrow it (a deeper "
+                              "path, or prune with --older-than or --name)")
+        names, complete = [], True
+        try:
+            with os.scandir(fd) as it:
+                for e in it:
+                    if not path and e.name in SKIP_TOP:
+                        complete = False
+                        continue
+                    try:
+                        names.append((e.name, e.stat(follow_symlinks=False)))
+                    except FileNotFoundError:
+                        continue
+                    except OSError as err:
+                        self.err(_kind_of(err))
+                        complete = False
+        except OSError as err:
+            self.err(_kind_of(err))
+            return False
+        for name, s in names:
+            child = (*path, name)
+            if stat.S_ISDIR(s.st_mode):
+                if s.st_dev != self.dev:
+                    self.other_fs += 1
+                    complete = False
+                    continue
+                if depth >= MAX_NEST:
+                    self.deep += 1
+                    complete = False
+                    continue
+                try:
+                    cfd = openat2(fd, name)
+                except OSError as err:
+                    self.err(_kind_of(err))
+                    complete = False
+                    continue
+                try:
+                    now = os.fstat(cfd)
+                    if (now.st_dev, now.st_ino) != (s.st_dev, s.st_ino):
+                        self.err("changed")
+                        complete = False
+                        continue
+                    sub = self.walk(cfd, child, depth + 1)
+                finally:
+                    os.close(cfd)
+                if sub:
+                    self.add(child, s)
+                else:
+                    complete = False
+            elif stat.S_ISREG(s.st_mode) or stat.S_ISLNK(s.st_mode):
+                if self.wanted(name, s):
+                    self.add(child, s)
+                else:
+                    self.kept += 1
+                    complete = False
+            else:
+                self.other += 1
+                complete = False
+        return complete
+
+
+def manifest(root, mode: str, rels: list[list[str]], older_than: int | None = None,
+             glob: str | None = None, uid: int | None = None, dev: int | None = None,
+             entries: int = MANIFEST_ENTRIES, seconds: float = SECONDS) -> dict:
+    """What a box's rm (each rel removed whole) or prune (below the one rel: files and symlinks
+    older than older_than seconds, matching glob, then directories left empty; never rel itself)
+    would remove, as manifest entries in the order they go (a directory after its content).
+    In the confined child, read-only. Raises DataFsError TOO_MANY above `entries`, and "narrow
+    it" past `seconds`. Returns {"entries", "missing", "other", "kept", "other_fs", "deep",
+    "errors", "seconds"}."""
+    if mode not in ("rm", "prune"):
+        raise DataFsError(f"unknown data action {mode!r}")
+    if mode == "prune" and (not older_than or len(rels) != 1):
+        raise DataFsError("prune needs one directory and an age")
+    for parts in rels:
+        check_rel("/".join(parts))
+        if mode == "rm" and not parts:
+            raise DataFsError("the top of the volume can't be removed")
+    if os.geteuid() == 0 and uid is None:
+        raise DataFsError("no project uid to read the volume as")
+    keep: dict = {}
+
+    def run():
+        t0 = time.monotonic()
+        mount = keep["fd"]
+        m = _Manifest(mode, os.fstat(mount).st_dev,
+                      time.time() - older_than if older_than else None, glob, entries,
+                      t0 + seconds)
+        for parts in rels:
+            if parts and parts[0] in SKIP_TOP:
+                m.err("lost+found is the filesystem's")
+                continue
+            if mode == "prune":
+                fd = _open_dir(mount, parts)
+                if isinstance(fd, str):
+                    m.missing += fd == "missing"
+                    if fd != "missing":
+                        m.err(fd)
+                    continue
+                try:
+                    m.walk(fd, tuple(parts), len(parts))
+                finally:
+                    os.close(fd)
+                continue
+            pfd = _open_dir(mount, parts[:-1])
+            if isinstance(pfd, str):
+                m.missing += pfd == "missing"
+                if pfd != "missing":
+                    m.err(pfd)
+                continue
+            try:
+                try:
+                    s = os.stat(parts[-1], dir_fd=pfd, follow_symlinks=False)
+                except FileNotFoundError:
+                    m.missing += 1
+                    continue
+                except OSError as err:
+                    m.err(_kind_of(err))
+                    continue
+                if stat.S_ISDIR(s.st_mode):
+                    if s.st_dev != m.dev:
+                        m.other_fs += 1
+                        continue
+                    try:
+                        cfd = openat2(pfd, parts[-1])
+                    except OSError as err:
+                        m.err(_kind_of(err))
+                        continue
+                    try:
+                        now = os.fstat(cfd)
+                        if (now.st_dev, now.st_ino) != (s.st_dev, s.st_ino):
+                            m.err("changed")
+                            continue
+                        if m.walk(cfd, tuple(parts), len(parts)):
+                            m.add(parts, s)
+                    finally:
+                        os.close(cfd)
+                elif stat.S_ISREG(s.st_mode) or stat.S_ISLNK(s.st_mode):
+                    m.add(parts, s)
+                else:
+                    m.other += 1
+            finally:
+                os.close(pfd)
+        return {"entries": m.out, "missing": m.missing, "other": m.other, "kept": m.kept,
+                "other_fs": m.other_fs, "deep": m.deep, "errors": m.errors,
+                "seconds": round(time.monotonic() - t0, 2)}
+    return in_child(run, seconds + SLACK,
+                    confine=_confine(str(root), uid if uid is not None else -1, dev, keep),
+                    max_answer=MANIFEST_ANSWER)
+
+
+def _split(e: dict) -> tuple[str, str]:
+    """(the parent's path, the name) of an entry."""
+    parent, _, name = e["p"].rpartition("/")
+    return parent, name
+
+
+def _copy_bytes(src: int, out: int) -> None:
+    while True:
+        buf = os.read(src, CHUNK)
+        if not buf:
+            return
+        view = memoryview(buf)
+        while view:
+            view = view[os.write(out, view):]
+
+
+def _undo_dir(dfd: int, parent: str, made: set) -> int:
+    """The entry's parent directory in the undo tree, made (0700) where missing; an fd. The
+    tree is huta's (only this child writes it), still opened one name at a time with openat2."""
+    cur = openat2(dfd, ".")
+    path: tuple = ()
+    try:
+        for name in (parent.split("/") if parent else []):
+            path = (*path, name)
+            try:
+                os.mkdir(name, 0o700, dir_fd=cur)
+            except FileExistsError:
+                pass
+            nxt = openat2(cur, name)
+            os.close(cur)
+            cur = nxt
+            made.add(path)
+        return cur
+    except BaseException:
+        os.close(cur)
+        raise
+
+
+def _copy_one(mount: int, dfd: int, e: dict, made: set) -> str:
+    """Copy one file or symlink of the manifest into the undo tree if it still matches:
+    "copied", "changed", "missing", or an error word. A file is read through an fd opened with
+    O_NOFOLLOW and checked again (fstat) before and after the copy; the copy is created with
+    O_EXCL, given the entry's mtime and fsynced. A symlink is copied as a link."""
+    parent, name = _split(e)
+    try:
+        pfd = openat2(mount, parent or ".")
+    except FileNotFoundError:
+        return "missing"
+    except OSError as err:
+        return _kind_of(err)
+    try:
+        try:
+            s = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return "missing"
+        if not same(s, e):
+            return "changed"
+        qfd = _undo_dir(dfd, parent, made)
+        try:
+            if e["t"] == "l":
+                target = os.readlink(name, dir_fd=pfd)
+                if not same(os.stat(name, dir_fd=pfd, follow_symlinks=False), e):
+                    return "changed"
+                os.symlink(target, name, dir_fd=qfd)
+                return "copied"
+            src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                          dir_fd=pfd)
+            try:
+                if not same(os.fstat(src), e):
+                    return "changed"
+                out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                              | os.O_CLOEXEC, 0o600, dir_fd=qfd)
+                try:
+                    _copy_bytes(src, out)
+                    os.utime(out, ns=(e["mtime_ns"], e["mtime_ns"]))
+                    os.fsync(out)
+                finally:
+                    os.close(out)
+                if not same(os.fstat(src), e):          # written meanwhile: no copy, no delete
+                    os.unlink(name, dir_fd=qfd)
+                    return "changed"
+            finally:
+                os.close(src)
+            return "copied"
+        finally:
+            os.close(qfd)
+    except OSError as err:
+        return _kind_of(err)
+    finally:
+        os.close(pfd)
+
+
+def copy_aside(root, dst, entries: list[dict], uid: int | None = None, dev: int | None = None,
+               seconds: float = COPY_SECONDS) -> dict:
+    """Copy each file and symlink of the manifest that still matches into dst (the plan's undo
+    tree, relative paths kept), as the project's uid, then fsync every directory written.
+    Returns {"copied": [entry indexes], "changed", "missing", "errors"}. Raises DataFsError
+    ("timeout" past seconds): then nothing may be deleted."""
+    if os.geteuid() == 0 and uid is None:
+        raise DataFsError("no project uid to copy as")
+    keep: dict = {}
+
+    def run():
+        mount, dfd = keep["fd"], keep["dst"]
+        end = time.monotonic() + seconds
+        out = {"copied": [], "changed": 0, "missing": 0, "errors": {}}
+        made: set = set()
+        for i, e in enumerate(entries):
+            if e["t"] == "d":
+                continue
+            if time.monotonic() > end:
+                raise DataFsError("timeout")
+            r = _copy_one(mount, dfd, e, made)
+            if r == "copied":
+                out["copied"].append(i)
+            elif r in ("changed", "missing"):
+                out[r] += 1
+            else:
+                out["errors"][r] = out["errors"].get(r, 0) + 1
+        for path in sorted(made, key=len, reverse=True):
+            fd = openat2(dfd, "/".join(path))
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        os.fsync(dfd)
+        return out
+    return in_child(run, seconds + SLACK,
+                    confine=_confine(str(root), uid if uid is not None else -1, dev, keep,
+                                     cpu=int(seconds) + SLACK, other=str(dst), write=True))
+
+
+def _has_copy(dfd: int, e: dict) -> bool:
+    """The undo tree holds this entry's copy (same type; a file of the same size)."""
+    parent, name = _split(e)
+    try:
+        q = openat2(dfd, parent or ".")
+    except OSError:
+        return False
+    try:
+        s = os.stat(name, dir_fd=q, follow_symlinks=False)
+    except OSError:
+        return False
+    finally:
+        os.close(q)
+    return _kind(s.st_mode) == e["t"] and (e["t"] != "f" or s.st_size == e["size"])
+
+
+def _unlink_one(c: _Clean, mount: int, dfd: int, e: dict) -> str:
+    """Remove one manifest entry if it still matches and (a file or symlink) its copy is in
+    the undo tree: "deleted", "changed", "missing", "no copy", "moved" or an error word. The
+    directories above are opened one name at a time on c's chain and checked still linked
+    just before the unlink (D2's ancestry check); a directory goes only when empty."""
+    if e["t"] != "d" and not _has_copy(dfd, e):
+        return "no copy"
+    parent, name = _split(e)
+    fds = _descend(mount, parent.split("/") if parent else [], c)
+    if isinstance(fds, str):
+        return fds
+    pfd = fds[-1] if fds else mount
+    try:
+        try:
+            s = os.stat(name, dir_fd=pfd, follow_symlinks=False)
+        except FileNotFoundError:
+            return "missing"
+        if not same(s, e):
+            return "changed"
+        c.linked()
+        if e["t"] == "d":
+            os.rmdir(name, dir_fd=pfd)
+        else:
+            os.unlink(name, dir_fd=pfd)
+            if s.st_nlink <= 1:
+                c.bytes += s.st_blocks * 512
+            else:
+                c.links += 1
+        return "deleted"
+    except _Moved:
+        return "moved"
+    except FileNotFoundError:
+        return "missing"
+    except OSError as err:
+        return _kind_of(err)
+    finally:
+        for f in reversed(fds):
+            c.closedir(f)
+
+
+def delete_exact(root, dst, entries: list[dict], copied: list[int], uid: int | None = None,
+                 dev: int | None = None, seconds: float = DELETE_SECONDS) -> dict:
+    """Unlink the manifest's files and symlinks that were copied aside and still match, then
+    its directories (in manifest order: each after its content) that are still the same inode
+    and now empty. Never anything the manifest doesn't list, never an entry without its copy.
+    Returns {"deleted", "dirs", "bytes", "links", "changed", "missing", "skipped", "errors",
+    "before", "after"}; skipped: entries never copied (changed or missing at the copy)."""
+    if os.geteuid() == 0 and uid is None:
+        raise DataFsError("no project uid to delete as")
+    keep: dict = {}
+    ok = set(copied)
+
+    def run():
+        mount, dfd = keep["fd"], keep["dst"]
+        before = _vfs(mount)
+        c = _Clean("rm", os.fstat(mount).st_dev, False, None, None,
+                   _Budget(len(entries) + 1, seconds))
+        out = {"deleted": 0, "dirs": 0, "changed": 0, "missing": 0, "skipped": 0, "errors": {}}
+        order = [i for i, e in enumerate(entries) if e["t"] != "d"] + \
+                [i for i, e in enumerate(entries) if e["t"] == "d"]
+        end = time.monotonic() + seconds
+        for i in order:
+            e = entries[i]
+            if e["t"] != "d" and i not in ok:
+                out["skipped"] += 1
+                continue
+            if time.monotonic() > end:
+                raise DataFsError("timeout")
+            r = _unlink_one(c, mount, dfd, e)
+            if r == "deleted":
+                out["dirs" if e["t"] == "d" else "deleted"] += 1
+            elif r in ("changed", "missing"):
+                out[r] += 1
+            elif not (e["t"] == "d" and r == "not empty"):
+                out["errors"][r] = out["errors"].get(r, 0) + 1
+        out.update(bytes=c.bytes, links=c.links, before=before, after=_vfs(mount))
+        return out
+    return in_child(run, seconds + SLACK,
+                    confine=_confine(str(root), uid if uid is not None else -1, dev, keep,
+                                     cpu=int(seconds) + SLACK, other=str(dst)))
+
+
+def _vol_dir(mount: int, parent: str, modes: dict, made: list) -> int | str:
+    """The entry's parent directory on the volume, made where missing (with the mode the
+    manifest recorded, else 0755); an fd, or the word for why not."""
+    cur = openat2(mount, ".")
+    path = ""
+    try:
+        for name in (parent.split("/") if parent else []):
+            path = f"{path}/{name}" if path else name
+            try:
+                nxt = openat2(cur, name)
+            except FileNotFoundError:
+                os.mkdir(name, 0o700, dir_fd=cur)
+                nxt = openat2(cur, name)
+                os.chmod(nxt, modes.get(path, 0o755) & 0o777)
+                made.append(path)
+            except OSError as err:
+                os.close(cur)
+                return "in the way" if err.errno in (errno.ENOTDIR, errno.ELOOP) else _kind_of(err)
+            os.close(cur)
+            cur = nxt
+        return cur
+    except BaseException:
+        os.close(cur)
+        raise
+
+
+USE_TMPFILE = True               # False: always the random-name fallback (tests)
+
+
+def _tmp_file(q: int) -> tuple[int, str | None]:
+    """A new file in the directory q that has no name yet: O_TMPFILE, then linked into place
+    (_link_tmp). Where the filesystem lacks O_TMPFILE, a random name created with O_EXCL: it
+    can't be a name the app made, and only this exact inode is ever unlinked by it. Returns
+    (fd, the random name or None)."""
+    if USE_TMPFILE:
+        try:
+            return os.open(".", os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC, 0o600, dir_fd=q), None
+        except OSError as err:
+            if err.errno not in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
+                raise
+    name = f".huta-undo-{os.urandom(12).hex()}"
+    return os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                   0o600, dir_fd=q), name
+
+
+def _drop_tmp(q: int, fd: int, tmp: str | None) -> None:
+    """Remove the random-named temporary file, only if that name is still this inode."""
+    if tmp is None:
+        return
+    try:
+        mine, now = os.fstat(fd), os.stat(tmp, dir_fd=q, follow_symlinks=False)
+    except OSError:
+        return
+    if (mine.st_dev, mine.st_ino) == (now.st_dev, now.st_ino):
+        os.unlink(tmp, dir_fd=q)
+
+
+def _link_tmp(q: int, fd: int, tmp: str | None, name: str) -> None:
+    """Give the temporary file its name with linkat: never replaces (FileExistsError)."""
+    if tmp is None:
+        os.link(f"/proc/self/fd/{fd}", name, dst_dir_fd=q, follow_symlinks=True)
+    else:
+        os.link(tmp, name, src_dir_fd=q, dst_dir_fd=q, follow_symlinks=False)
+
+
+def _put_one(mount: int, sfd: int, e: dict, modes: dict, made: list) -> str:
+    """Put one file or symlink back from the undo tree where nothing has its name now:
+    "restored", "exists", "no copy", "in the way" or an error word. A file is written with no
+    name yet (O_TMPFILE, or a random O_EXCL name), given its mode (without setuid/setgid) and
+    mtime, fsynced, then linked to its name with linkat, which never replaces anything. No
+    name the app could have made is ever unlinked."""
+    parent, name = _split(e)
+    q = _vol_dir(mount, parent, modes, made)
+    if isinstance(q, str):
+        return q
+    try:
+        try:
+            os.stat(name, dir_fd=q, follow_symlinks=False)
+            return "exists"
+        except FileNotFoundError:
+            pass
+        try:
+            sp = openat2(sfd, parent or ".")
+        except OSError:
+            return "no copy"
+        try:
+            if e["t"] == "l":
+                try:
+                    target = os.readlink(name, dir_fd=sp)
+                except OSError:
+                    return "no copy"
+                try:
+                    os.symlink(target, name, dir_fd=q)
+                except FileExistsError:
+                    return "exists"
+                return "restored"
+            try:
+                src = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                              dir_fd=sp)
+            except OSError:
+                return "no copy"
+            try:
+                if not stat.S_ISREG(os.fstat(src).st_mode):
+                    return "no copy"
+                out, tmp = _tmp_file(q)
+                try:
+                    _copy_bytes(src, out)
+                    os.chmod(out, e["mode"] & 0o777)
+                    os.utime(out, ns=(e["mtime_ns"], e["mtime_ns"]))
+                    os.fsync(out)
+                    try:
+                        _link_tmp(q, out, tmp, name)
+                    except FileExistsError:
+                        return "exists"
+                finally:
+                    _drop_tmp(q, out, tmp)
+                    os.close(out)
+            finally:
+                os.close(src)
+            os.fsync(q)
+            return "restored"
+        finally:
+            os.close(sp)
+    except OSError as err:
+        return _kind_of(err)
+    finally:
+        os.close(q)
+
+
+def put_back(root, src, entries: list[dict], copied: list[int],
+             uid: int | None = None, dev: int | None = None,
+             seconds: float = COPY_SECONDS) -> dict:
+    """`huta data undo`: each copied entry back from the undo tree src to its path on the
+    volume, where nothing exists under that name now; then the manifest's directories that are
+    missing. As the project's uid, so what comes back is the app's. Returns {"restored",
+    "dirs", "skipped": [[path, why]…] (the first 1000; files and directories), "skipped_n",
+    "errors"}."""
+    if os.geteuid() == 0 and uid is None:
+        raise DataFsError("no project uid to restore as")
+    keep: dict = {}
+
+    def run():
+        mount, sfd = keep["fd"], keep["dst"]
+        modes = {e["p"]: e["mode"] for e in entries if e["t"] == "d"}
+        made: list = []
+        out = {"restored": 0, "skipped": [], "skipped_n": 0, "errors": {}}
+        end = time.monotonic() + seconds
+        def skip(path: str, why: str) -> None:
+            out["skipped_n"] += 1
+            if len(out["skipped"]) < 1000:
+                out["skipped"].append([path, why])
+        for i in sorted(copied):
+            if time.monotonic() > end:
+                raise DataFsError("timeout")
+            e = entries[i]
+            r = _put_one(mount, sfd, e, modes, made)
+            if r == "restored":
+                out["restored"] += 1
+            else:
+                skip(e["p"], r)
+        for e in entries:
+            if e["t"] == "d":
+                try:
+                    q = _vol_dir(mount, e["p"], modes, made)
+                except OSError as err:
+                    q = _kind_of(err)
+                if isinstance(q, str):
+                    # A directory that couldn't be made again is skipped like a file, so the
+                    # answer and the recorded outcome say it.
+                    skip(e["p"], q)
+                else:
+                    os.close(q)
+        out["dirs"] = len(made)
+        return out
+    return in_child(run, seconds + SLACK,
+                    confine=_confine(str(root), uid if uid is not None else -1, dev, keep,
+                                     cpu=int(seconds) + SLACK, other=str(src), write=True))

@@ -44,7 +44,7 @@ STATE_LINE = {
 }
 PLAN_TITLE = {"edge": "🌐 edge change", "restore": "♻️ DATA RESTORE",
               "postgres": "🐘 postgres upgrade", "external": "☁️ Cloudflare rollback",
-              "snapshot": "📦 DATA SNAPSHOT"}
+              "snapshot": "📦 DATA SNAPSHOT", "data-rm": "🗑 DATA DELETE"}
 
 
 def created(st: S.Store, rid: str) -> float:
@@ -67,6 +67,8 @@ def render_plan(st: S.Store, pid: str) -> str:
     if r["kind"] == "snapshot":
         return "\n".join(lines + _snapshot_state(st, r))
     head = STATE_LINE.get(state, state)
+    if r["kind"] == "data-rm" and state == S.APPROVED:
+        head = "🔄 approved: the site is stopped, copying aside and deleting…"
     if state == S.PLANNED:
         expires = time.strftime("%H:%M", time.localtime(r["created"] + 30 * 60))
         flag = " --confirm-data-loss" if r["kind"] == "restore" else ""
@@ -541,7 +543,8 @@ def ask_owner(platform, st: S.Store, rid: str, ttl: int = 30 * 60, tries: int | 
         r = base64.urlsafe_b64encode(secrets.token_bytes(16)).decode().rstrip("=")
         plan = st.plan_row(rid)
         yes = {"edge": "✅ Apply", "restore": "♻️ Restore (loses data)",
-               "postgres": "✅ Upgrade (site down meanwhile)", "snapshot": "✅ Send"}.get(
+               "postgres": "✅ Upgrade (site down meanwhile)", "snapshot": "✅ Send",
+               "data-rm": "✅ Delete (copied aside first)"}.get(
             plan["kind"], "✅ Apply") if plan else "✅ Deploy"
         expires = created(st, rid) + ttl
         # Recorded before the call: an answer lost on the way back (the keyboard is on the

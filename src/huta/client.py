@@ -14,9 +14,12 @@
   huta data du <project> <target> [DIR] [--depth N]   what fills the data volume (sizes,
   huta data ls <project> <target> [DIR]        file counts); ls: one directory's files, where
                                                the operator allows names
-  huta data rm <project> <target> PATH… [--dry-run]   free room in the live release's
+  huta data rm <project> <target> PATH… [--dry-run]   free room: in the live release's
   huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]
-                                               cleanable directories, without a tap
+                                               cleanable directories at once, without a
+                                               tap; elsewhere a plan the owner approves
+                                               (the files are copied aside first)
+  huta data runs <project> <target>            those plans and their outcomes, newest first
   huta secret set <project> <NAME>              send a secret's value from stdin (or
   huta secret import <project> NAME… --from .env   from an env file); the host stages it and
                                                it goes live with the next approved release
@@ -508,7 +511,10 @@ def cmd_diag(a) -> int:
 
 def cmd_data(a) -> int:
     fields = {"action": a.action}
-    if a.action in ("du", "ls"):
+    if a.action == "runs":
+        if a.paths or a.older_than or a.name or a.dry_run or a.depth is not None:
+            raise ClientError("huta data runs <project> <target>")
+    elif a.action in ("du", "ls"):
         if len(a.paths) > 1:
             raise ClientError(f"huta data {a.action} <project> <target> [DIR]")
         if a.older_than or a.name or a.dry_run:
@@ -544,6 +550,9 @@ def cmd_data(a) -> int:
     if ans.get("ok") and ans.get("cut"):
         print("(stopped at the host's budget: run the same command again to go on)",
               file=sys.stderr)
+    if ans.get("ok") and ans.get("plan"):
+        print(f"(plan {ans['plan']}: nothing is deleted until the owner approves it; "
+              f"huta data runs {a.project} {a.target} shows its outcome)", file=sys.stderr)
     return rc
 
 
@@ -995,7 +1004,8 @@ this box: {where}
   huta egress-log|traffic|crashes <project> <target>   refusals, edge summary, crash reports
   huta diag <project> <target> <name>   a [[diag]] of the live release (no network, no secrets)
   huta data du <project> <target> [DIR]   what fills the data volume (ls DIR: its files)
-  huta data rm|prune <project> <target> …   free room in cleanable dirs (--dry-run first)
+  huta data rm|prune <project> <target> …   free room (--dry-run first): cleanable dirs at
+                                once, elsewhere a plan the owner approves (huta data runs)
   huta secret set <project> <NAME>   send a secret's value (stdin); live after an approved release
   huta snapshot request <project> <target> <name>   a sanitized data copy, after the owner's OK
                                 (then: huta snapshot status|get|rm <project> <target> <id>)
@@ -1042,8 +1052,9 @@ def main(argv=None) -> int:
     s.set_defaults(f=cmd_diag)
     s = sub.add_parser("data", help="the target's data volume: du (sizes, file counts), ls (one "
                                     "directory, where the host allows names), rm and prune "
-                                    "(in the live release's cleanable directories)")
-    s.add_argument("action", choices=["du", "ls", "rm", "prune"]); s.add_argument("project")
+                                    "(in the live release's cleanable directories at once; "
+                                    "elsewhere a plan the owner approves), runs (those plans)")
+    s.add_argument("action", choices=["du", "ls", "rm", "prune", "runs"]); s.add_argument("project")
     s.add_argument("target")
     s.add_argument("paths", nargs="*", help="du/ls/prune: a directory relative to the data path "
                                             "(du/ls default: the top); rm: the paths to remove")

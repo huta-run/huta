@@ -9,10 +9,12 @@ fills it, and get room back.
 What you can do today: read the warning, read `huta status`, and run `huta data du` and
 `huta data ls`, which are read-only. In the directories your `app.toml` declares `cleanable`
 (caches, temp files, old logs), `huta data rm` and `huta data prune` free room at once, with no
-tap. Anything else is code in a release (a cleanup in the app or in a `[[jobs]]`), or the
-operator grows the volume. Deleting elsewhere from a box (with the owner's tap and an undo) and
-running the repo's own maintenance code on the live volume are *planned* (see
-[Planned](#planned)).
+tap. Anywhere else in the volume the same two commands make a **plan the owner approves** with
+one tap: the site stops for a moment, the files are copied aside, deleted, and the operator can
+put them back for 7 days ([step 9](#9-deletes-outside-cleanable-the-owners-tap-and-an-undo)).
+Beyond that, freeing room is code in a release (a cleanup in the app or in a `[[jobs]]`), or the
+operator grows the volume. Running the repo's own maintenance code on the live volume is
+*planned* (see [Planned](#planned)).
 
 ## 1. The warning
 
@@ -309,11 +311,160 @@ free space: 588.1 MiB → 646.3 MiB (+58.2 MiB)
 - **Not undoable.** There is no copy. That is why only declared directories qualify, and why
   `--dry-run` comes first.
 
+## 9. Deletes outside cleanable: the owner's tap and an undo
+
+When **every** path of a `huta data rm` or `huta data prune` lies outside the live release's
+`cleanable` directories, nothing is deleted at once. The host lists exactly what the request
+covers and asks the owner. Same commands, same path rules:
+
+```
+huta data rm <project> <target> PATH… [--dry-run]
+huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]
+huta data runs <project> <target>          # the plans and their outcomes, newest first
+```
+
+A request that mixes paths in and out of `cleanable` is refused whole (`a request can't mix
+them`): send the cleanable ones and the others as two requests. The operator can turn these
+plans off per target (registry `data.rm = false`); `data.maint` doesn't affect them.
+
+### The request
+
+`--dry-run` first: the same walk, no plan.
+
+```
+$ huta data rm shop prod uploads/tmp-import/ --dry-run
+shop/prod data rm --dry-run: uploads/tmp-import/
+DRY RUN: no plan was made
+outside the live release's cleanable directories: 1 240 files and 3 directories, 3.1 GiB allocated
+without --dry-run this asks the owner to delete them (one tap in Telegram); on approval the site stops, the files are copied aside and deleted, and the site starts again
+
+$ huta data rm shop prod uploads/tmp-import/
+shop/prod data rm: uploads/tmp-import/
+PLANNED: plan 7c1e09a2 asks the owner to delete 1 240 files and 3 directories, 3.1 GiB allocated: they are outside the live release's cleanable directories
+manifest sha256 5be0f1c2a9d4…
+the owner approves it in Telegram within 30 minutes (or huta approve 7c1e09a2 on the host); see it with huta data runs shop prod
+on approval the site stops, every listed file that is unchanged is copied aside (the operator can put them back for 7 days: huta data undo), deleted, and the site starts again
+(plan 7c1e09a2: nothing is deleted until the owner approves it; huta data runs shop prod shows its outcome)
+```
+
+The last line is the client's, on stderr. What the host did for that answer:
+
+- It walked the paths as the app's user, confined to the volume (as `du` does), and wrote a
+  **manifest**: every entry it would delete, with its exact path, type, device, inode, size and
+  modification time (to the nanosecond). `rm DIR/` covers the directory and everything in it;
+  `prune DIR` covers the files and symlinks below `DIR` that are old enough (and match
+  `--name`), and the directories below that end up empty, never `DIR` itself. A directory is
+  listed only when everything in it is: a fifo, socket or device is never listed (`note: N
+  entries are not files, symlinks or directories …`), so its directory stays.
+- At most **20 000 entries** per plan; more is refused (`narrow it`): name a deeper path, or
+  use `prune` with `--older-than` / `--name`. The walk has 20 s.
+- The manifest is a root-only file on the host. Its sha256 is in the plan, so what the owner
+  approves is exactly that list.
+- One open delete plan per target. A second request is refused, naming the open one, until
+  the owner decides or it expires (30 minutes).
+
+### What the owner sees
+
+One Telegram message, warning first, with ✅/❌ buttons, valid 30 minutes:
+
+```
+🗑 DATA DELETE shop → prod  ·  7c1e09a2
+⚠️ DATA DELETE shop → prod: 1 240 files, 3.1 GiB, largest uploads/tmp-import/batch-2026-10.zip, uploads/tmp-import/batch-2026-09.zip, uploads/tmp-import/extracted/a.bin, …; manifest 5be0f1c2a9d4; the site stops for the delete; the files are copied aside first (undo: huta data undo 7c1e09a2)
+asked by box dev (pull): rm uploads/tmp-import/ · and 3 directories left empty
+uploads/tmp-import/batch-2026-10.zip · 140.0 MiB
+uploads/tmp-import/batch-2026-09.zip · 38.1 MiB
+…                                                  (up to 10 paths, largest first)
+… and 1 230 more (the manifest lists all)
+⏳ waiting for approval · until 14:32
+sudo huta approve 7c1e09a2
+[✅ Delete (copied aside first)]  [❌ Reject]
+```
+
+Names pass the same gate as in `du` (secrets redacted, `log_drop` withheld, control and bidi
+characters as `\u…`), whatever `browse` says: the owner must see what goes. `huta approve
+<id>` on the host works too; `huta reject <id>` or ❌ ends it.
+
+### What happens on approve
+
+Approving checks the plan again: the same release is live, `data.rm` still allows it, your
+box is still granted the project and still reaches the host the way it asked (pull: the
+configured container; push: still enrolled), the host has `[backup]`, and the manifest file still has its
+hash. Anything changed: the plan is superseded (`… ; ask for the delete again`). Then the delete
+runs in its own unit on the host, and the approval answers at once:
+
+1. It waits for a running job, backup or release of the target to end (up to 30 minutes), and
+   records that a delete is in progress (a phase, so an interruption is recovered).
+2. **The site stops**: every container of the target, so nothing writes while files are
+   checked, copied and deleted. Visitors get a 502 for the length of the copy and the delete,
+   seconds for most plans. If the operator had stopped the target (`huta stop`), it stays
+   stopped afterwards.
+3. It checks the backup disk has room for the copy (the bytes plus 5 % and 256 MiB).
+4. **It copies every listed file and symlink that still matches the manifest** (type, device,
+   inode, size, mtime) aside, into the host's backup directory, as the app's user, paths kept,
+   each copy written to disk (fsync) before anything is deleted.
+5. **It deletes only what was copied and still matches**, as the app's user, with the same
+   checks as `rm` in cleanable (no symlink followed, never leaving the volume, the directories
+   above still where they were); a file whose copy isn't there is never deleted. Directories go
+   last, and only when empty.
+6. It starts the site again, checks `/healthz`, and records the outcome.
+
+A file the app rewrote between your request and the approval no longer matches, so it is left
+on the volume and counted as `changed and skipped`, and so is a new file in a listed directory
+(the directory then stays). One case matches anyway: the same inode rewritten in place with the
+same size and the same mtime. Don't rely on the check for files the app rewrites that way.
+
+The plan's message is edited with the outcome, and `huta data runs` shows it:
+
+```
+$ huta data runs shop prod
+shop/prod deletes outside cleanable (plans, newest first):
+7c1e09a2  11-30 14:02  applied      box dev (pull)  rm uploads/tmp-import/: 1 240 files, 3.1 GiB
+    deleted 1 238 files and 3 directories (3.1 GiB unlinked, free space +3.1 GiB); 2 changed and skipped, 0 missing; undo: huta data undo 7c1e09a2 (until 12-07 14:05)
+    undo copy kept until 12-07 14:05 (the operator: huta data undo 7c1e09a2)
+
+rm/prune events (recent, newest first; outside cleanable: dry runs and refusals):
+11-30 13:50  data-rm     box dev (pull): end (done) rm in cache/ (1 paths): 38012 files, 41 dirs, 417333248 bytes unlinked, 3.2 s
+```
+
+### Outcomes
+
+| State | What it means |
+|---|---|
+| `planned` | waiting for the owner (30 minutes); nothing changed |
+| `approved` | the unit runs: the site is stopped, files are copied and deleted |
+| `applied` | done: `deleted N files …; M changed and skipped, K missing; undo: …` (a note when the site didn't report healthy after the start, or stays stopped by `huta stop`). Also when huta was interrupted **after the delete had completed** (while it started the site or recorded the outcome): the counts were recorded first, and the outcome ends `… (finished by reconcile)` |
+| `failed` | **nothing was deleted**: something failed before the first delete (no room for the copy, a job kept the target busy for 30 minutes, the release changed, an interruption); its partial copy is removed and the site starts again. Ask again if it still makes sense |
+| `needs-human` | huta was interrupted (or failed) **while deleting**: after the first delete and before all of them were done, so part is deleted, and the undo copy holds every file that matched. The site starts again. Tell the owner; the operator decides whether to `huta data undo` |
+| `rejected` / `superseded` | the owner said no, it expired, or the plan no longer held at approval |
+
+A delete is never resumed after an interruption: `huta reconcile` (or the unit's own clean-up)
+settles it by how far it got, and starts the site. Before the first delete: `failed`, nothing
+deleted, the partial copy removed. During the deletes: `needs-human`. After the last delete:
+`applied … (finished by reconcile)`. If a process the host had to kill may still be working on
+the volume (a backup froze it), the site stays stopped until that process is gone.
+
+### Undo
+
+`huta data undo <id>` is the operator's, on the host (ask the owner): with the site stopped
+again, it puts each copied file back where **nothing has that name now** (never replacing a
+file the app wrote since), with its mode and mtime, owned by the app's user, and lists what it
+skipped. Running it again is safe: it skips what is back. The copies are kept **7 days** after
+the delete, then removed (an event says so); `huta data runs` shows until when.
+
+### When to prefer cleanable
+
+A plan needs the owner's tap, stops the site, and holds a copy of what it deletes on the host
+for a week. For files the app makes again and again (caches, temp files, exports, logs), declare
+their directory `cleanable` in a release instead ([step 5](#5-cleanable-directories)): then a
+box empties it at once, with no tap and no stop. Use a plan for one-off leftovers (a stuck
+import, an old upload batch), and fix the code that left them.
+
 ## What to do next
 
 1. **Is it the app's own leftovers?** Caches, temp files, old logs, stale imports. If they sit
    in a `cleanable` directory, `huta data prune` or `huta data rm` frees the room now (step 7 or
-   6). If they don't, declare the directory `cleanable` in a release (when it really holds only
+   6). If they don't, the same commands ask the owner to delete them (step 9), and for the
+   future declare the directory `cleanable` in a release (when it really holds only
    disposable things) or add a cleanup to the app or a `[[jobs]]` entry
    ([Runtime](runtime.md#jobs)); a job runs in the live image with the data mounted, so it can
    delete under the data path. Then fix the code that leaves them: delete temp files when done,
@@ -353,8 +504,7 @@ free space: 588.1 MiB → 646.3 MiB (+58.2 MiB)
 
 | Answer | What to do |
 |---|---|
-| `<path> is not in a cleanable directory of the live release (cleanable: cache/, logs/); deletes elsewhere need the owner (planned: D3)` | the path is outside every cleanable directory of the **live** release. Nothing was removed, also not the other paths of the same request (`; nothing was removed`). Check the spelling (`cache/` doesn't cover `cache-old/`), declare the directory in a release, or ask the owner |
-| `… (the live release declares no [state] cleanable directories) …` | the live release has no `cleanable`: add it to `app.toml` and release it |
+| `<path> is not in a cleanable directory of the live release (cleanable: cache/, logs/) and the other paths are: a request can't mix them (deletes outside cleanable need the owner's tap); send them apart. Nothing was removed` | some paths are in cleanable directories and some aren't. Send the cleanable ones in one request (removed at once) and the others in another (a plan, step 9). Check the spelling first: `cache/` doesn't cover `cache-old/` |
 | `nothing is live for <p>/<t>: cleanable directories come from the live release` | release first |
 | `maint is off for <p>/<t> (the registry's data.maint); ask the operator` | the operator doesn't allow box deletes on this target; ask, and say why |
 | `busy: a release, backup or job of <p>/<t> is running; try again` | wait for it to finish (`huta status`, `huta jobs`), then run the same command again |
@@ -368,17 +518,29 @@ free space: 588.1 MiB → 646.3 MiB (+58.2 MiB)
 | `--name is a pattern for one name …` | no `/`, at most 64 characters; it matches the name only |
 | `huta data rm needs a path below the top of the volume` / `bad path: …` | name a path inside a cleanable directory, by the path rules above |
 
+Deletes outside cleanable (step 9):
+
+| Answer | What to do |
+|---|---|
+| `deletes outside the cleanable directories are off for <p>/<t> (the registry's data.rm); ask the operator` | the operator doesn't allow delete plans on this target; ask, and say why |
+| `nowhere to copy the files aside; ask the operator` | the host has no `[backup]` directory, so there is no undo: no plan. Tell the owner |
+| `the backup directory has N free, too little to copy M aside; ask the operator` | the host's backup disk can't hold the copy; narrow the request, or ask the operator for room |
+| `a delete plan of <p>/<t> is open: <id> waits for the owner (…)` / `… is being applied` | one at a time: wait for the owner's answer, the outcome (`huta data runs`), or 30 minutes |
+| `the request covers more than 20 000 entries; narrow it (a deeper path, or prune with --older-than or --name)` | split it: name deeper directories, or prune by age or name, in several plans one after another |
+| `the walk took longer than 20 s; narrow it …` | the same: a smaller directory |
+| `nothing to delete: none of the paths exist` / `nothing to delete: nothing there matches` | check the paths with `huta data du`; for `prune`, the age or `--name`; fifos, sockets and devices are never deleted |
+| `nothing is live for <p>/<t>: a delete plan is checked against the live release` | release first |
+| `a release or data operation of <p>/<t> was interrupted; the operator runs huta reconcile <p> <t> first` | tell the owner |
+| at approval: `a release went live since the delete was planned; ask for the delete again` (also: `the manifest changed since planning`, `box <box> is no longer granted <p>`, `… turned off (data.rm) since planning`) | the plan is superseded; run the request again if it still makes sense |
+
 ## Planned
 
 From the plan for this feature (not available yet):
 
-- **Deletes elsewhere** (D3): `huta data rm` outside `cleanable` makes a plan the owner approves
-  with one tap. The files are copied aside first, and the operator can put them back with
-  `huta data undo`.
 - **`[[maint]]`** (D4): the repo's own maintenance command (compress, `VACUUM`) run on the live
   volume with `huta maint`, with the site stopped, a recovery point pinned, and no network or
   secrets.
 - A one-off command on the live data (D5) is deferred, and there will never be a shell.
 
-Until these exist, freeing room outside `cleanable` is code in a release (step 1) or the
+Until it exists, shrinking (compressing, `VACUUM`) is code in a release (step 2) or the
 operator's work.

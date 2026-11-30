@@ -589,7 +589,9 @@ KNOWN_STAGES = {None, "switching", "checks",
                 "restoring",                  # DESIGN-v2 §2: restore plans
                 "pg-upgrade",                 # DESIGN-v2 §4: postgres upgrade plans
                 "external",                   # DESIGN-v2 §5: publishing to Cloudflare
-                "workers"}                    # DESIGN-v2 §3: worker handoff after the switch
+                "workers",                    # DESIGN-v2 §3: worker handoff after the switch
+                "data-op"}                    # docs/PLAN-data-files.md D3: an approved delete
+                                              # or its undo (dataop.settle finishes it)
 
 
 def _phase_get(platform: Platform, t: Target) -> dict | None:
@@ -727,14 +729,26 @@ def _reconcile(platform: Platform, st: S.Store, project: Project, t: Target, log
         if p and p["state"] == S.APPROVED:
             st.plan_transition(ph0["rid"], S.APPROVED, "applied",
                                "data restored (finished by reconcile); the target is stopped")
+    if ph0 and ph0.get("stage") == "data-op":
+        # An approved delete outside the cleanable directories (or its undo) was interrupted:
+        # never resumed. Before its first unlink the partial undo copy goes and the plan is
+        # failed; after, needs-human (the undo copy holds every matched file); once deleted,
+        # applied. The routed slot starts below, as after any interruption.
+        from . import dataop as DO
+        DO.settle(platform, st, project, t, ph0, log)
     # Plans (not releases) of this target that were approved but never recorded an outcome: the
     # process died. A restore that got as far as restoring counts as applied; anything else is
     # failed (an edge change was undone by the edge journal, so plan it again).
     # A snapshot's plan is not this target's work: its own lock and sweep finish it
-    # (docs/PLAN-snapshot.md).
+    # (docs/PLAN-snapshot.md). An approved delete (data-rm) whose unit still holds its run lock
+    # is left to it: the unit takes that lock before it waits for the target lock.
     for p in st.db.execute("SELECT id, kind FROM plans WHERE project=? AND target=? AND state=?"
                            " AND kind != 'snapshot'",
                            (project.name, t.name, S.APPROVED)).fetchall():
+        if p["kind"] == "data-rm":
+            from . import dataop as DO
+            DO.settle_approved(platform, st, project, t, p["id"], log)
+            continue
         done = p["kind"] == "restore" and st.db.execute(
             "SELECT 1 FROM events WHERE release_id=? AND kind='restored'", (p["id"],)).fetchone()
         if done:

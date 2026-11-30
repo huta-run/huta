@@ -495,26 +495,32 @@ class Box(unittest.TestCase):
 
     def test_mixed_in_and_out_is_refused_whole(self):
         before = sorted(str(p) for p in self.where.rglob("*"))
-        for paths in (["cache/", "uploads/"], ["cache-old/"], ["cachex"], ["logs/a.log", "lo"]):
+        for paths in (["cache/", "uploads/"], ["logs/a.log", "lo"],
+                      ["cache/", "uploads/keep.bin"]):
             with self.subTest(paths=paths), self.assertRaisesRegex(
                     ConfigError, r"is not in a cleanable directory of the live release \("
-                                 r"cleanable: cache/, logs/\); deletes elsewhere need the owner "
-                                 r"\(planned: D3\)"):
+                                 r"cleanable: cache/, logs/\) and the other paths are: a request "
+                                 r"can't mix them .*Nothing was removed$"):
                 self.ask("rm", paths=paths)
-        with self.assertRaisesRegex(ConfigError, "nothing was removed"):
-            self.ask("rm", paths=["cache/", "uploads/keep.bin"])
-        with self.assertRaisesRegex(ConfigError, "^uploads/ is not in"):
+        # Wholly outside: a delete the owner approves (D3, tests/test_data_rm.py); this host
+        # has no [backup], so there is nowhere to copy the files aside.
+        for paths in (["cache-old/"], ["cachex"]):
+            with self.subTest(paths=paths), self.assertRaisesRegex(
+                    ConfigError, "^nowhere to copy the files aside; ask the operator$"):
+                self.ask("rm", paths=paths)
+        with self.assertRaisesRegex(ConfigError, "^nowhere to copy"):
             self.ask("prune", dir="uploads/", older_than="1d")
         self.assertEqual(sorted(str(p) for p in self.where.rglob("*")), before)
-        self.assertEqual(self.events("data-rm")[-1], "box dev (pull): refused (not cleanable) "
+        self.assertEqual(self.events("data-rm")[-1], "box dev (pull): refused (no backup) "
                                                      "after " + self.events("data-rm")[-1].split(
                                                          "after ")[1])
+        self.assertIn("refused (mixed)", self.events("data-rm")[0])
         self.assertFalse(any("uploads" in e for e in self.events("data-rm")))
 
     def test_no_cleanable_in_the_live_release(self):
         self.go_live(None)
-        with self.assertRaisesRegex(ConfigError, "the live release declares no \\[state\\] "
-                                                 "cleanable directories"):
+        # Nothing is cleanable, so cache/ is a delete elsewhere (a plan; no [backup] here).
+        with self.assertRaisesRegex(ConfigError, "^nowhere to copy the files aside"):
             self.ask("rm", paths=["cache/"])
         self.st.db.execute("DELETE FROM live")
         with self.assertRaisesRegex(ConfigError, "nothing is live for notes/prod"):

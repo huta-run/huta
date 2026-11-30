@@ -16,6 +16,8 @@
   huta data du|ls <project> <target> [DIR] [--depth N]   what fills the data volume
   huta data rm <project> <target> PATH… [--dry-run]       remove in the volume (as the app's user)
   huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]
+  huta data runs <project> <target>            delete plans outside cleanable, their outcomes
+  huta data undo <id>                          put an approved delete's files back (7 days)
   huta backup <project> <target>               consistent copy + ship (timer runs it too)
   huta job list|run <project> <target> [name]  scheduled jobs of the live release
   huta logs <project> <target> [--since 1h --grep … --slot live --job …]   redacted logs
@@ -232,6 +234,10 @@ def _approve_plan(platform, registry, st, pid: str, via: str, confirmed: bool = 
             return _approve_pg_upgrade(platform, st, project, t, pid, plan, via)
         if r["kind"] == "external":
             return _approve_external_rollback(platform, st, project, t, pid, plan, via)
+        if r["kind"] == "data-rm":
+            # docs/PLAN-data-files.md D3: re-checked here, then its own unit does the work.
+            from . import dataop as DO
+            return DO.approve(platform, st, project, t, pid, plan, via, say)
         if r["kind"] != "edge":
             raise ConfigError(f"plan {pid}: kind {r['kind']!r} is not handled by this huta")
         cf = Cloudflare(platform)
@@ -1470,15 +1476,22 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
         # Read-only sizes and (browse = "files") names of the volume (docs/PLAN-data-files.md):
         # walked as the project's user, confined to the volume (datafs.py), names gated.
         from . import datause as DU
+        if req["action"] == "runs":
+            from . import dataop as DO
+            if not t.data:
+                raise ConfigError(f"{project.name}/{t.name} has no data volume")
+            return {"ok": True, "text": DO.runs_text(platform, st, project, t)}
         if req["action"] in ("rm", "prune"):
-            # D2: only in the live release's cleanable directories, with data.maint; removed
-            # as the project's user, confined to the volume, under the target and data locks.
+            # D2: in the live release's cleanable directories, with data.maint; removed as the
+            # project's user, confined to the volume, under the target and data locks. D3: all
+            # outside them, with data.rm: a plan the owner approves (dataop.py).
             res = DU.clean(platform, st, project, t, req["action"],
                            req["paths"] if req["action"] == "rm" else [req["dir"]],
                            older_than=req.get("older_than"), glob=req.get("glob"),
                            dry_run=req.get("dry_run", False), who=f"box {box} ({transport})",
-                           box=box)
-            return {"ok": True, "text": res["text"], "cut": res["cut"]}
+                           box=box, transport=transport)
+            return {"ok": True, "text": res["text"], "cut": res["cut"],
+                    **({"plan": res["plan"]} if res.get("plan") else {})}
         res = DU.read(platform, st, project, t, req["action"], req.get("dir", ""),
                       req.get("depth"), who=f"box {box} ({transport})")
         return {"ok": True, "text": res["text"], "at_least": res["at_least"]}
@@ -1753,7 +1766,8 @@ def cmd_press(a):
                             "/usr/local/sbin/huta", "approve", rid, "--via", "telegram"],
                            check=True, capture_output=True, timeout=20)
             toast, ok = (f"Sending {name}…" if pr and pr["kind"] == "snapshot"
-                         else f"Deploying {name}…"), True
+                         else f"Deleting in {name} (copied aside first)…"
+                         if pr and pr["kind"] == "data-rm" else f"Deploying {name}…"), True
         elif pr and pr["kind"] == "snapshot":
             from . import snapdeliver as SD
             SD.reject(platform, st, rid, "with the Telegram button", log=say)
@@ -2125,6 +2139,12 @@ def cmd_monitor(a):
             DU.warn_tick(platform, registry, st, log=say)
         except Exception as e:  # noqa: BLE001
             say(f"data warning: {type(e).__name__}")
+        # Delete plans (D3): expired ones superseded, undo copies removed after 7 days.
+        from . import dataop as DO
+        try:
+            DO.sweep(platform, registry, st, log=say)
+        except Exception as e:  # noqa: BLE001
+            say(f"data delete sweep: {type(e).__name__}")
         return 0
     if not (a.project and a.target):
         raise ConfigError(f"huta monitor {a.action} <project> <target>")
@@ -2211,6 +2231,21 @@ def _nothing_runs(t) -> None:
 
 def cmd_data(a):
     from . import data as D
+    if a.action in ("undo", "run-op"):
+        # By plan id (docs/PLAN-data-files.md D3): undo is the operator's; run-op is what the
+        # approved plan's unit runs (and, with --finish, its ExecStopPost).
+        from . import dataop as DO
+        if not a.project or a.target or a.paths:
+            raise ConfigError(f"huta data {a.action} <id>")
+        platform, registry, st = ctx()
+        if a.action == "undo":
+            return DO.undo(platform, registry, st, a.project, say)
+        return DO.run_op(platform, registry, st, a.project, say,
+                         finish=getattr(a, "finish", False))
+    if getattr(a, "finish", False):
+        raise ConfigError("--finish is for huta data run-op")
+    if not (a.project and a.target):
+        raise ConfigError(f"huta data {a.action} <project> <target> …")
     platform, project, st = ctx(a.project)
     t = target_of(project, a.target)
     if not t.data:
@@ -2229,6 +2264,12 @@ def cmd_data(a):
         return 0
     if a.depth is not None:
         raise ConfigError("--depth is for huta data du")
+    if a.action == "runs":
+        from . import dataop as DO
+        if a.paths or older or glob or dry:
+            raise ConfigError("huta data runs <project> <target>")
+        say(DO.runs_text(platform, st, project, t))
+        return 0
     if a.action in ("rm", "prune"):
         # The operator: anywhere in the volume (no cleanable needed, no data.maint), the same
         # confined child, locks and events as a box's; no 🧹 notice.
@@ -2272,7 +2313,7 @@ def cmd_data(a):
             if t.data["backup"] != "off":
                 say(f"backup: {D.backup(platform, t, st, say)}")
         else:
-            raise ConfigError("data status|ensure|import|export|du|ls|rm|prune")
+            raise ConfigError("data status|ensure|import|export|du|ls|rm|prune|runs|undo")
     return 0
 
 
@@ -2542,8 +2583,11 @@ def main(argv=None) -> int:
     s.set_defaults(f=cmd_monitor)
     s = sub.add_parser("data")
     s.add_argument("action", choices=["status", "ensure", "import", "export", "du", "ls", "rm",
-                                      "prune"])
-    s.add_argument("project"); s.add_argument("target"); s.add_argument("paths", nargs="*")
+                                      "prune", "runs", "undo", "run-op"],
+                   metavar="{status,ensure,import,export,du,ls,rm,prune,runs,undo}")
+    s.add_argument("project", nargs="?", help="the project (undo: the plan id)")
+    s.add_argument("target", nargs="?"); s.add_argument("paths", nargs="*")
+    s.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)   # the unit's stop
     s.add_argument("--depth", type=int, help="du: directory levels to show (default 2, max 4)")
     s.add_argument("--older-than", dest="older_than", help="prune: files older than this (14d)")
     s.add_argument("--name", help="prune: only names matching this pattern ('*.log')")

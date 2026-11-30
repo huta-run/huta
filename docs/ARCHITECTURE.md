@@ -341,15 +341,16 @@ content.
 - **Crash:** a dead huta leaves the container and the snapshot; the next diag of the target
   removes both (`docker rm -f` by name, `rm -rf` of `.diag-*`).
 
-## A data volume's use (`datause.py`, `datafs.py`; docs/PLAN-data-files.md D1, D2)
+## A data volume's use (`datause.py`, `datafs.py`, `dataop.py`; docs/PLAN-data-files.md D1–D3)
 
 Built: the warning, the status line and the read-only `du`/`ls` (D1); `cleanable` and `huta
-data rm|prune` without a tap (D2). Planned: approved deletes elsewhere with an undo copy (D3),
-`[[maint]]` (D4); a one-off command (D5) is deferred.
+data rm|prune` without a tap (D2); deletes elsewhere as an approved plan with an undo copy
+(D3, below). Planned: `[[maint]]` (D4); a one-off command (D5) is deferred.
 
 - **Registry.** `data.browse` (`"off"`, `"dirs"` default, `"files"`), `data.warn` (50..99,
-  default 85) and `data.maint` (default true: boxes may rm/prune in cleanable directories;
-  stored only as `false`). `cfg` keeps a key in `t.data` only when it is not at its default, because
+  default 85), `data.maint` (default true: boxes may rm/prune in cleanable directories;
+  stored only as `false`) and `data.rm` (default true: boxes may ask for deletes outside them,
+  each a plan; stored only as `false`). `cfg` keeps a key in `t.data` only when it is not at its default, because
   `recipe.effective` spreads `t.data` into the plan: targets that don't set them plan exactly
   as before (goldens unchanged).
 - **Warning.** A step of `huta monitor tick` (`DU.warn_tick`), with or without `[monitoring]`,
@@ -375,6 +376,11 @@ data rm|prune` without a tap (D2). Planned: approved deletes elsewhere with an u
   is at most a day old, the live release still declares the same list and no rm/prune ran
   since (each removes the record). Without such a du the clause is left out: the warning never
   walks a volume itself.
+- **Every datafs child** (`in_child`: the walker, the D2 deleter, the D3 manifest, copy,
+  delete and undo children) sets `PR_SET_PDEATHSIG` to SIGKILL after its uid drop (a
+  credential change clears it) and exits at once if its parent is already gone, so no child
+  works on the volume outside the locks its parent held. A child killed at its deadline stays
+  in `datafs._KILLED` until reaped.
 - **The walker** (`datafs.walk`), in a forked child: closes every fd but its answer pipe
   (stdin/out/err to /dev/null), opens the mount point (`O_DIRECTORY|O_NOFOLLOW`, as root: its
   parent is root-only) and checks the fd's `st_dev` against the loop device's `st_rdev`
@@ -408,9 +414,10 @@ data rm|prune` without a tap (D2). Planned: approved deletes elsewhere with an u
   `/`; `fnmatch.fnmatchcase` on one name), both with `dry_run`; the host CLI's `huta data
   rm|prune`). `datause.clean`: a box needs the project grant and `data.maint`; something live
   (the list comes from the **live** release's parsed `app_toml`); and every path inside a
-  cleanable directory by whole components (`root_of`). One path outside refuses the whole
-  request before any lock or removal ("… is not in a cleanable directory of the live release
-  (cleanable: …); deletes elsewhere need the owner (planned: D3)"). The operator (host CLI) may
+  cleanable directory by whole components (`root_of`). A request mixing paths in and out
+  refuses whole before any lock or removal ("… and the other paths are: a request can't mix
+  them …"); one wholly outside raises `datause.Outside` and goes to `dataop.request` (D3,
+  below; `data.rm` decides there, not `data.maint`). The operator (host CLI) may
   name any path in the volume; a path in a cleanable dir is handled the same as a box's. Then:
   mounted and the loop device; the target lock (`wait=0`: "busy: a release, backup or job of
   p/t is running; try again"), then `_data-<t>` (`wait=0`). Under both: refused while a phase
@@ -473,6 +480,131 @@ data rm|prune` without a tap (D2). Planned: approved deletes elsewhere with an u
   error). No backup copy (the repo declared these disposable), no phase stage, no release
   step: nothing for `reconcile` to resolve. A start event without an end event is the only
   trace of an interrupted run.
+
+### Deletes outside cleanable (`dataop.py`, D3)
+
+- **Request** (`dataop.request`, a box only; the operator's host `rm|prune` still deletes
+  anywhere at once). Needs `data.rm`, `[backup]` on the host ("nowhere to copy the files aside;
+  ask the operator"), something live, the mounted loop volume; takes `_data-<t>` (`wait=0`)
+  only, since nothing on the volume changes. Refused while a phase file or an import marker
+  exists, and while another data-rm plan of the target is `planned` (unexpired: an expired one
+  is superseded first) or `approved` ("a delete plan of p/t is open: <id> …"). The paths are
+  deduplicated (`_plan_items` with the host's rules) and walked by `datafs.manifest` in the
+  confined child (project uid, openat2, lstat only, 20 s): rm lists the named entry (a
+  directory recursively), prune the files and symlinks below `DIR` older than the age and
+  matching the glob; a directory is listed after its content, and only when everything in it
+  is listed (a fifo, socket or device is never listed, so it keeps its directory). Each entry:
+  exact path (names as bytes via surrogateescape, JSON `ensure_ascii`), type, dev, ino, size,
+  mtime_ns, blocks, mode. More than 20 000 entries, or past 20 s, is refused ("narrow it").
+  `--dry-run` answers the counts and makes no plan. Free space in the backup directory below
+  the copy's bytes + 5 % + 256 MiB refuses too. Then `<state>/dataops/<id>/manifest.json`
+  (`O_EXCL`, 0600, fsync, directory fsync; the id is drawn first) and a plan of kind `data-rm`
+  holding its sha256, counts, allocated and apparent bytes, the three largest paths (name
+  gate), the box, the live release id, the request (paths, older_than, glob) and the Telegram
+  lines. Event `data-rm-plan` (counts and hash, never names); `tell` + `ask_owner`.
+- **Telegram.** `PLAN_TITLE` `🗑 DATA DELETE`; the ⚠️ line first (`render_plan` puts ⚠️ lines
+  first): counts, bytes, the three largest (cut to 40 characters), the manifest's hash12, "the
+  site stops for the delete; the files are copied aside first (undo: huta data undo <id>)";
+  then who asked and the request, and the 10 largest paths, each through `datause.Namer` (log
+  gate, then `\u` escapes) and HTML-escaped by `render_plan`. Button `✅ Delete (copied aside
+  first)`; 30-minute expiry as any plan; approved shows "🔄 approved: the site is stopped,
+  copying aside and deleting…".
+- **Approve** (`cli._approve_plan` → `dataop.approve`, under the target lock after its
+  reconcile): the same live release, `data.rm`, the box still authorized over the transport the
+  plan recorded (`dataop.authorized`, as `snapdeliver._authorized`: in `project.boxes`; pull:
+  the configured container; push: its `authorized_keys` and registry login still there; the
+  request and the unit check it too), `[backup]`,
+  the manifest file's sha256. A miss supersedes the plan and removes its files. Then planned →
+  approved, the run-lock file is created, and `_start_unit` runs `systemd-run
+  --unit=huta-dataop_<p>_<t> --collect --property=RuntimeMaxSec=<30 min job wait + 2 h copy +
+  30 min delete + 10 min> --property=ExecStopPost=-huta data run-op <id> --finish huta data
+  run-op <id>` (the fixed name also stops a second unit for the target). Approve waits up to 30
+  s until the unit holds the plan's **run lock** (`<state>/dataops/<id>/run.lock`, flock); a
+  unit that doesn't start, or holds no lock in time, fails the plan ("the delete did not start
+  …; nothing was deleted"). So neither the press unit's 20 minutes nor the pull intake waits
+  for the work.
+- **The unit** (`dataop.run_op`): the run lock first (kept to the end), then the target lock
+  (waits up to 30 min for a job, backup or release; else failed, nothing deleted), then
+  `_data-<t>` (5 min). Re-checks (plan still approved, no phase, no import marker, the plan's
+  re-check, the manifest hash, mounted, a free publish lock within 10 min); a miss fails the
+  plan with nothing changed. Then event `data-op-start` and the phase `data-op` (op `rm`, rid,
+  step), stepped through: `stopping` → every running container of the target stopped
+  (`stop_container`, so the restart policy is `no` meanwhile) and no job running → `stopped`
+  (with the ids) → the room check → `<backup dir>/<p>/<t>/undo/<id>/files/` made (parents
+  root 0700, `files/` the project's) → `copying` → `datafs.copy_aside` → `copied.json` (the
+  copied entry indexes, `O_EXCL`, fsync) and event `data-op-copied` → `copied` → `deleting` →
+  `datafs.delete_exact` → `deleted` (with the counts) and event `data-op-deleted` → the stopped
+  containers started (`start_container`) unless the stopped marker exists (`huta stop`: left
+  stopped), `/healthz` checked (a miss only adds a note) → `started` → plan approved → applied
+  ("deleted N files and M directories (… unlinked, free space …); K changed and skipped, J
+  missing; undo: huta data undo <id> (until …)"), phase cleared, event `data-op-end`, `tell`.
+  Any exception settles the recorded phase (`settle`, with the error as the reason) and runs
+  `reconcile`, which starts the routed slot, unless a child killed at its deadline hasn't
+  ended (`datafs.children_gone`, 60 s): then the outcome is recorded, a `needs-start` flag is
+  left, and the unit's `ExecStopPost` (after systemd killed the unit's whole cgroup) starts it.
+- **Copy and delete, in the confined child.** `_confine(other=…)` opens the undo tree's
+  `files/` as root before the uid drop and keeps it as a second fd; its parents are root-only,
+  so the child reaches it only through that fd, and creates in it as the project's uid
+  (`write=True` lifts `RLIMIT_FSIZE` for the copy and the undo only). The undo directories are
+  fsynced from `files/` up to the backup root when they are made, before the phase reaches
+  `deleting`, so a power loss can't leave the originals gone and the copies unreachable. We chose this over
+  copying as root: root never opens a name the app made, the copies are exactly what the app's
+  user can read, and they belong to that user for the undo. `copy_aside`: per file or symlink,
+  the parent opened with `openat2` from the mount fd, `lstat` compared with the manifest (type,
+  dev, ino; size and mtime_ns), a file opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` and `fstat`
+  compared again, copied into `O_CREAT|O_EXCL|O_NOFOLLOW` (0600) with its mtime, fsynced, and
+  compared once more after the copy (changed: the copy is removed, the entry is neither copied
+  nor deleted); a symlink is copied as a link. Every directory written is fsynced. Returns the
+  copied indexes. `delete_exact`: only copied entries, files and symlinks first, then
+  directories in manifest order; for each, the copy's presence in the undo tree (same type, a
+  file's size) is checked, the parents opened one name at a time on D2's `_Clean` chain, the
+  entry `lstat`ed and compared, the chain checked still linked (`linked()`), then
+  `unlink`/`rmdir` by dir fd; a directory goes only if it is the same inode and empty. With
+  the writers stopped nothing can change between the check and the unlink, except the same
+  inode rewritten with the same size and mtime (documented).
+- **Settling** (`dataop.settle`, from `reconcile` on phase stage `data-op`, a `KNOWN_STAGES`
+  entry, and from the unit's own error path): never resumed. op `undo`: the phase is cleared
+  and an event says to run the undo again. op `rm`, plan approved: step `deleted`/`started`
+  (counts recorded) → applied ("… (finished by reconcile)"); a step before `deleting` → the
+  undo copy removed, then failed "interrupted before anything was deleted"; `deleting` →
+  needs-human "interrupted after deleting started; the undo copy holds every matched file
+  (huta data undo <id>)". A plan no longer approved: only the phase is cleared. Reconcile then
+  starts the routed slot as after any interruption (unless the stopped marker). Reconcile's
+  generic approved-plan loop leaves an approved data-rm plan alone while its run lock is held
+  (its unit waits for the target lock) and otherwise fails it ("interrupted before anything was
+  deleted (reconcile)"; there is no phase, so nothing changed). The unit's `ExecStopPost`
+  (`run-op <id> --finish`) reconciles the target when the unit ended with the plan approved or
+  its phase recorded (killed by `RuntimeMaxSec`, a crash).
+- **Undo** (`huta data undo <id>`, host only; plan `applied` or `needs-human`; the undo copy
+  and the manifest with its hash): target lock (`wait=300`), `_data-<t>` (`wait=0`), no phase
+  or import marker; event `data-undo` start; phase `data-op` op `undo`; every container
+  stopped; `datafs.put_back` in the confined child as the project's uid, the undo tree as the
+  second fd: for each copied entry, missing parent directories made (with the manifest's mode),
+  a name that exists is skipped (`exists`), a file written with no name (`O_TMPFILE`; where
+  the filesystem lacks it, a random `.huta-undo-<24 hex>` name created `O_EXCL` and unlinked
+  only if it is still that inode) with its mode (no setuid or setgid) and mtime, fsynced, then
+  `linkat` to its name (never replaces; through `/proc/self/fd` for `O_TMPFILE`). No name the
+  app could have made is ever unlinked. A symlink is made with `symlinkat`; then the
+  manifest's missing directories; a directory that can't be made again (a file in the way) is
+  a skipped path like a file. The containers start again, the phase is cleared, event
+  `data-undo` end with the skipped counts by kind; the CLI prints the counts and each skipped
+  path (first 1 000). Idempotent. If its child was killed at the deadline and hasn't ended
+  (`datafs.children_gone`, 60 s), the undo leaves the writers stopped and its phase recorded,
+  and says to run `huta reconcile` once it has.
+- **Runs and the sweep.** `huta data runs` (op `data` action `runs`, and the host CLI): the
+  target's 20 newest data-rm plans with state, box, request, counts, the outcome event's
+  message and the undo copy's date, then its 20 newest `data-rm`/`data-prune` events. The
+  monitor tick's `dataop.sweep` (after the data warning): a planned plan past 30 minutes is
+  superseded; the manifest directory and undo copy of a rejected, superseded or failed plan
+  are removed, and of an applied or needs-human one 7 days after its outcome (event
+  `data-undo`). It takes the target and data locks without waiting and skips a busy target.
+- **Crash tests.** `tests/test_crash.py` `DataDeleteCrash` kills the unit after every step
+  (each phase record, each container stopped and started, the undo directory, each copy,
+  `copied.json`, each unlink, the outcome, the phase cleared) and checks after `reconcile`
+  (twice): the plan is not approved, no phase, the routed slot runs with its restart policy,
+  no file is gone from the volume without its undo copy, a failed plan deleted nothing and kept
+  no copy, an applied one deleted everything; then `huta data undo` gives every file back. It
+  kills `huta data undo` after each of its steps too, and a second undo completes it.
 
 ## Monitoring (`monitor.py`)
 
@@ -736,6 +868,10 @@ stream, op `snapshot-get`; S4) and Postgres targets (a scratch server; S5).
   Telegram buttons for these plans are planned (DESIGN-v2 milestone 2).
 - Phase records this huta can't read, or with a stage or version it doesn't know, stop
   `reconcile` with `needs-human`; the record is kept, never cleared.
+- An approved data delete (D3) runs in its own unit under a phase stage `data-op`; `reconcile`
+  never resumes it: before its first unlink the plan fails and the partial undo copy goes,
+  after it the plan is needs-human with the undo copy kept, and the routed slot starts
+  (details under "Deletes outside cleanable").
 - `huta.db` carries its own version (`PRAGMA user_version`); migrations run forward, one
   transaction each, and a huta that finds a newer database refuses to run. `install.sh`
   refuses while a phase file, a running or approved release, or a held target lock exists.
@@ -763,8 +899,8 @@ huta edge <project> <target> [--apply|--now]   certificate, vhost, Cloudflare ru
 huta import-dev <project> <ref>          import huta-build/<project>:<sha12> from the dev box
 huta submit <project> <target> <sha> <image> [--image name=image …]
 huta show <release> | reject <release>
-huta approve <id> [--via cli|telegram] [--confirm-data-loss]   a release, or an edge, restore or
-                                         snapshot plan; restore needs --confirm-data-loss on the CLI
+huta approve <id> [--via cli|telegram] [--confirm-data-loss]   a release, or an edge, restore,
+                                         snapshot or data-rm plan; restore needs --confirm-data-loss on the CLI
 huta reject <id>                         also a snapshot plan (its files are removed)
 huta rollback <project> <target>         refused if that code can't run on the current schema
 huta restore <project> <target> --to <release>   plan: data back to a restore point (loses writes)
@@ -797,7 +933,9 @@ huta data status|ensure|import|export <project> <target> [dir | path…]
 huta data du|ls <project> <target> [DIR] [--depth N]   what fills the volume (datause.py)
 huta data rm <project> <target> PATH… [--dry-run]        remove anywhere in the volume, as the
 huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]   app's user
-                                         (undo and approved deletes: planned, docs/PLAN-data-files.md)
+huta data runs <project> <target>        delete plans outside cleanable and their outcomes
+huta data undo <id>                      put an approved delete's files back (7 days)
+huta data run-op <id> [--finish]         hidden: an approved delete's unit (and its ExecStopPost)
 huta backup <project> <target>           consistent copy + ship (the timer runs it)
 huta job list|run <project> <target> [name]
 huta units <project> <target>            rewrite job and backup timers from the live release
@@ -1201,12 +1339,16 @@ The known limit above applies: a forged press can send one artifact that is read
 and bound by its hash, and only to the box that asked for it; nothing else (decided in
 docs/PLAN-snapshot.md, question 10).
 
+A data delete plan's message ("🗑 DATA DELETE", D3) carries ✅ Delete (copied aside first) /
+❌ Reject the same way; Delete runs `huta approve <id> --via telegram`, which only re-checks and
+starts the plan's own unit. A forged press can delete only that plan's manifest, bound by its
+hash, and only what was first copied aside (the operator's `huta data undo`, 7 days).
+
 ## Not yet
 
 Unattended releases, plain (non-Cloudflare) TLS, snapshot delivery over push and snapshots of
-Postgres targets (docs/PLAN-snapshot.md, S4 and S5), freeing room on a data volume from a box
-(`cleanable`, `huta data rm|prune`, approved deletes, `[[maint]]`; docs/PLAN-data-files.md
-D2–D4), monitoring hooks beyond their remote
+Postgres targets (docs/PLAN-snapshot.md, S4 and S5), the repo's maintenance code on a live data
+volume (`[[maint]]`; docs/PLAN-data-files.md D4), monitoring hooks beyond their remote
 resources (docs/PLAN-monitoring.md), plain-HTTP egress.
 
 v2 is built (`DESIGN-v2.md`, `BUILD-v2.md`): several containers per target, Postgres per

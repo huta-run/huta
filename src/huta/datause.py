@@ -1,7 +1,8 @@
 """How full a data volume is, and what fills it (docs/PLAN-data-files.md, D1): the warning step
 of `huta monitor tick`, the `huta status` data line, and `huta data du|ls` for a box and the
 operator. D2: `huta data rm|prune` in the live release's cleanable directories, without a tap
-(the operator on the host: anywhere in the volume), with the owner's 🧹 notice. The reads and
+(the operator on the host: anywhere in the volume), with the owner's 🧹 notice. D3: a box's
+rm/prune wholly outside them becomes a plan the owner approves (dataop.py). The reads and
 deletes themselves run in datafs's children (deadline, confinement, the project's uid).
 
 Names in answers are the app's (directory and file names on the volume): each passes the log
@@ -456,18 +457,30 @@ def _plan_items(t: Target, paths: list[str], action: str, roots: list[str],
             used.append(r)
     if out:
         more = f" (and {len(out) - 1} more)" if len(out) > 1 else ""
-        mixed = "; nothing was removed" if items else ""
         have = (f"cleanable: {', '.join(roots)}" if roots else
                 "the live release declares no [state] cleanable directories")
-        raise _refused("not cleanable", f"{escape(out[0])}{more} is not in a cleanable directory "
-                       f"of the live release ({have}); deletes elsewhere need the owner "
-                       f"(planned: D3){mixed}")
+        if not items:
+            # All outside: a delete the owner approves (D3, dataop.request).
+            raise Outside(f"{escape(out[0])}{more} is not in a cleanable directory of the live "
+                          f"release ({have})")
+        raise _refused("mixed", f"{escape(out[0])}{more} is not in a cleanable directory of the "
+                       f"live release ({have}) and the other paths are: a request can't mix "
+                       "them (deletes outside cleanable need the owner's tap); send them apart. "
+                       "Nothing was removed")
     return items, used
+
+
+class Outside(ConfigError):
+    """A box's rm/prune whose paths all lie outside the cleanable directories: not refused
+    here, it becomes a plan (dataop.request)."""
+
+    outcome = "not cleanable"
 
 
 def clean(platform: Platform, st, project: Project, t: Target, action: str, paths: list[str],
           older_than: str | None = None, glob: str | None = None, dry_run: bool = False,
-          who: str = "host", box: str | None = None, host: bool = False) -> dict:
+          who: str = "host", box: str | None = None, host: bool = False,
+          transport: str | None = None) -> dict:
     """huta data rm|prune (docs/PLAN-data-files.md, D2): {"text", "cut"}. A box may remove
     only inside the LIVE release's cleanable dirs (checked again under the locks) and only
     with data.maint; the operator (host=True) anywhere in the volume. Locks: the target lock,
@@ -477,7 +490,7 @@ def clean(platform: Platform, st, project: Project, t: Target, action: str, path
     t0 = time.monotonic()
     try:
         return _clean(platform, st, project, t, action, paths, older_than, glob, dry_run, who,
-                      box, host)
+                      box, host, transport)
     except ConfigError as e:
         if not getattr(e, "recorded", False):
             st.event(f"data-{action}", f"{who}: refused ({getattr(e, 'outcome', 'refused')}) "
@@ -486,15 +499,12 @@ def clean(platform: Platform, st, project: Project, t: Target, action: str, path
 
 
 def _clean(platform, st, project, t, action, paths, older_than, glob, dry_run, who, box,
-           host) -> dict:
+           host, transport=None) -> dict:
     key = f"{project.name}/{t.name}"
     if action not in ("rm", "prune"):
         raise ConfigError(f"unknown data action {action!r}")
     if not t.data:
         raise ConfigError(f"{key} has no data volume (no data in the host registry)")
-    if not host and not D.maint(t):
-        raise _refused("maint off", f"maint is off for {key} (the registry's data.maint); "
-                       "ask the operator")
     if action == "rm":
         if not 1 <= len(paths) <= MAX_PATHS:
             raise ConfigError(f"huta data rm takes 1..{MAX_PATHS} paths")
@@ -518,7 +528,17 @@ def _clean(platform, st, project, t, action, paths, older_than, glob, dry_run, w
     if not host and rid is None:
         raise _refused("nothing live", f"nothing is live for {key}: cleanable directories come "
                        "from the live release")
-    _plan_items(t, paths, action, roots, host)       # refuse early, before any lock
+    try:
+        _plan_items(t, paths, action, roots, host)   # refuse early, before any lock
+    except Outside:
+        # D3: every path is outside the cleanable dirs. The owner approves such a delete (a
+        # plan with a manifest; data.rm decides, not data.maint).
+        from . import dataop as DO
+        return DO.request(platform, st, project, t, action, paths, age, glob, dry_run, who, box,
+                          transport)
+    if not host and not D.maint(t):
+        raise _refused("maint off", f"maint is off for {key} (the registry's data.maint); "
+                       "ask the operator")
     _img, where = data_paths(platform, t)
     if not D.mounted(where):
         raise _refused("not mounted", f"the data volume of {key} is not mounted; ask the "
@@ -568,7 +588,11 @@ def _clean_locked(platform, st, project, t, action, paths, age, glob, dry_run, w
     if not host and rid is None:
         raise _refused("nothing live", f"nothing is live for {key}: cleanable directories come "
                        "from the live release")
-    items, used = _plan_items(t, paths, action, roots, host)
+    try:
+        items, used = _plan_items(t, paths, action, roots, host)
+    except Outside as e:
+        raise _refused("not cleanable", f"{e}: the live release changed meanwhile; send the "
+                       "request again") from None
     namer = Namer(platform, project, t)
     dirs = ", ".join([namer(r) for r in used]
                      + (["the volume"] if any(not it["base"] for it in items) else []))

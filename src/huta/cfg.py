@@ -1075,10 +1075,11 @@ def load_project(name: str, etc: Path = ETC) -> Project:
         data = t.get("data")
         if data is not None:
             if not isinstance(data, dict) \
-                    or set(data) - {"size", "backup", "concurrent", "browse", "warn", "maint"}:
+                    or set(data) - {"size", "backup", "concurrent", "browse", "warn", "maint",
+                                    "rm"}:
                 raise ConfigError(f"{tw}: data = {{ size = \"2g\", backup = \"daily\", "
                                   "concurrent = false, browse = \"dirs\", warn = 85, "
-                                  "maint = true }")
+                                  "maint = true, rm = true }")
             if not isinstance(data.get("concurrent", False), bool):
                 raise ConfigError(f"{tw}: data.concurrent must be true or false")
             nbytes = size_bytes(data.get("size", ""), f"{tw} data.size", 64 << 20, 512 << 30)
@@ -1096,18 +1097,24 @@ def load_project(name: str, etc: Path = ETC) -> Project:
             maint = data.get("maint", True)
             if not isinstance(maint, bool):
                 raise ConfigError(f"{tw}: data.maint must be true or false")
+            rm = data.get("rm", True)
+            if not isinstance(rm, bool):
+                raise ConfigError(f"{tw}: data.rm must be true or false")
             data = {"size": data["size"].lower(), "bytes": nbytes, "backup": backup,
                     "concurrent": bool(data.get("concurrent", False))}
             # Only a key away from its default is kept: the plan's `effective` holds this
             # table, and a target that doesn't use them must plan exactly as before (goldens).
             # browse: what huta data du|ls may name for a box; warn: the data warning's percent;
-            # maint: whether a box may rm/prune in cleanable directories (docs/PLAN-data-files.md).
+            # maint: whether a box may rm/prune in cleanable directories; rm: whether a box may
+            # ask the owner to delete elsewhere, each delete a plan (docs/PLAN-data-files.md, D3).
             if browse != "dirs":
                 data["browse"] = browse
             if warn != 85:
                 data["warn"] = warn
             if not maint:
                 data["maint"] = False      # boxes may not rm/prune in cleanable dirs
+            if not rm:
+                data["rm"] = False         # boxes may not ask for deletes outside them
         adopt = t.get("adopt", "")
         if adopt and (not isinstance(adopt, str)
                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.caddy", adopt)):

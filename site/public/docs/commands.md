@@ -289,9 +289,9 @@ do next.
 
 ### `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]`
 
-Frees room on the live data volume, at once and without a tap, but only inside the
-`[state] cleanable` directories of the **live** release (request op `data`, actions `rm` and
-`prune`). `rm`: up to 100 paths; a cleanable directory itself is emptied and kept, any other
+Frees room on the live data volume: at once and without a tap inside the `[state] cleanable`
+directories of the **live** release; anywhere else, as a plan the owner approves (below).
+Request op `data`, actions `rm` and `prune`. `rm`: up to 100 paths; a cleanable directory itself is emptied and kept, any other
 directory is removed with its content, anything else is removed as itself (a symlink is never
 followed). `prune`: below `DIR`, the regular files and symlinks older than `--older-than`
 (mtime; `90m`, `36h`, `14d`; 1h..3650d), only names matching `--name` when given (shell-style,
@@ -301,15 +301,36 @@ case-sensitive, at most 64 characters, no `/`), then the directories left empty;
 The answer: files and directories removed, bytes unlinked (allocated), free space before and
 after, paths that weren't there, errors by kind, and notes (hard links; files still held open
 by a running process, whose room comes back only at a restart). A run is refused whole when
-one path lies outside every cleanable directory, without `data.maint` in the registry, while a
-release, backup or job of the target runs (`busy: …; try again`), or while another data
-command of the target runs, or for a path starting with `lost+found`. The same path twice, or
+its paths mix cleanable and other directories (`a request can't mix them`), without
+`data.maint` in the registry, while a release, backup or job of the target runs (`busy: …; try
+again`), or while another data command of the target runs, or for a path starting with
+`lost+found`. The same path twice, or
 one inside another, counts once. One call stops at 500 000 removals or 20 s and says so (`run
 it again to go on`; the client adds a line on stderr); running the same command again goes on.
 The owner gets a `🧹` Telegram notice for a run that unlinked something, with the bytes
 unlinked and the free-space change (at most one per target per 10 minutes, the rest summed),
 and one when the host had to kill a run (`interrupted (timeout), totals unknown`). Exits 1 on a refusal. [A full data volume](data.md#5-cleanable-directories)
 has the rules and example output.
+
+**Outside cleanable** (every path outside; the registry's `data.rm`, default on): nothing is
+deleted at once. The host walks the paths as the app's user and lists every entry it would
+delete in a manifest (at most 20 000, else `narrow it`), and the answer is
+`PLANNED: plan <id> asks the owner to delete N files and M directories, …` with the manifest's
+hash (and `"plan": "<id>"` in the JSON; the client adds a line on stderr). The owner approves it
+with one tap (`🗑 DATA DELETE`, 30 minutes). Then the site stops, the entries that still match
+are copied aside on the host, only those are deleted, and the site starts again. `--dry-run`
+walks and makes no plan. One open plan per target; refused without `[backup]` on the host
+(`nowhere to copy the files aside; ask the operator`). [A full data
+volume](data.md#9-deletes-outside-cleanable-the-owners-tap-and-an-undo) has the whole flow.
+
+### `huta data runs <project> <target>`
+
+The target's delete plans outside cleanable, newest first (request op `data`, action `runs`):
+id, when, state (`planned`, `approved`, `applied`, `failed`, `needs-human`, `rejected`,
+`superseded`), the box, the request and its counts, then the outcome line (`deleted N files and
+M directories (… unlinked, free space +…); K changed and skipped, J missing; undo: huta data
+undo <id> (until …)`) and until when the undo copy is kept. Then the target's recent `data-rm`
+/ `data-prune` events (cleanable runs, dry runs and refusals). Read-only.
 
 ### Services huta doesn't run (`legacy`)
 
@@ -503,7 +524,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta import-dev <project> <ref>` | import `huta-build/<project>:<sha12>` from the dev box by hand |
 | `huta submit <project> <target> <sha> <image> [--image <name>=<image> …]` | verify and plan by hand (`--image` for every image of a project with several) |
 | `huta show <release>` | print a plan |
-| `huta approve <id> [--via cli\|telegram\|rollback-button] [--confirm-data-loss]` | re-check everything and run the release, or apply an edge or restore plan. `--via telegram` is what a button press runs (as a transient systemd unit), `rollback-button` what a ↩️ press's one-tap rollback runs; they only change how the approval is recorded. A restore plan needs `--confirm-data-loss` on the CLI |
+| `huta approve <id> [--via cli\|telegram\|rollback-button] [--confirm-data-loss]` | re-check everything and run the release, or apply an edge or restore plan, or start a data delete plan (its own unit `huta-dataop_<p>_<t>`; the command answers when the unit holds its lock). `--via telegram` is what a button press runs (as a transient systemd unit), `rollback-button` what a ↩️ press's one-tap rollback runs; they only change how the approval is recorded. A restore plan needs `--confirm-data-loss` on the CLI |
 | `huta reject <release>` | reject a planned release |
 | `huta rollback <project> <target>` | **plan** a release of the previous image; it then needs `huta approve`. Refused when that code can't run on the data's current schema (its `runs_on` lacks it): then `huta restore` |
 | `huta postgres <project> <target> [status\|upgrade]` | the target's database: what runs, its schema, whether an upgrade is pending; `upgrade` **plans** applying a changed image, version or limits (the site is down meanwhile: the app stops, a dump is pinned, the new server starts, restored from the dump when the version changed; any failure puts the old one back). huta never applies such a change by itself |
@@ -516,7 +537,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta egress-log` / `traffic` / `crashes <project> <target> [--since …]` | as on dev |
 | `huta monitor status\|ensure <project> <target>` | monitoring hooks: what is wired up for the target (a Bugsink project and its DSN, a Matomo site, a healthchecks check), and `ensure` makes what is missing. Failures are events, never release outcomes. `status` also shows the last probe |
 | `huta watch <release>` | the release's watch window: state, sources, reasons, how many answers each source gave, and whether unattended releases of the target are blocked. `--ack` (root on the host) acknowledges its `degraded` / `unknown` verdicts and ↩️ presses |
-| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured; and, with or without `[monitoring]`, reads each mounted data volume's blocks and inodes (in a child with a 5 s deadline) and sends the owner one `💾` Telegram message (event `data-warn`) when one crosses the registry's `data.warn` (default 85 %), 95 % or 99 %; a level fires again only after use fell 5 points below it. The state is `<state>/monitor/data.json`, written before the message. It also sends the `🧹` sums of box `huta data rm|prune` runs whose 10-minute window is over (`<state>/monitor/data-clean.json`) |
+| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured; and, with or without `[monitoring]`, reads each mounted data volume's blocks and inodes (in a child with a 5 s deadline) and sends the owner one `💾` Telegram message (event `data-warn`) when one crosses the registry's `data.warn` (default 85 %), 95 % or 99 %; a level fires again only after use fell 5 points below it. The state is `<state>/monitor/data.json`, written before the message. It also sends the `🧹` sums of box `huta data rm|prune` runs whose 10-minute window is over (`<state>/monitor/data-clean.json`), supersedes delete plans (`data-rm`) not approved within 30 minutes, and removes the manifests and undo copies of delete plans that never deleted, and of applied ones after 7 days (event `data-undo`) |
 | `huta secret list\|set\|rm _platform [NAME]` | the host's own tokens (`GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `BUGSINK_TOKEN`, `HEALTHCHECKS_API_KEY`, `MATOMO_TOKEN`); `set` reads the value from stdin; containers never get them |
 | `huta diag <project> <target> <name>` | as on dev; recorded with the operator's name |
 | `huta logs-collect` | store new slot output of every target, then apply the size caps (run every minute by `huta-logs.timer`) |
@@ -542,7 +563,10 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
 | `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host` |
-| `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]` | the operator's delete: like a box's, but anywhere in the volume (no `cleanable` needed, no `data.maint`), still as the app's user, confined to the volume, never following a symlink, under the target and data locks. A cleanable directory named itself is emptied and kept; `prune ''` works on the whole volume (`lost+found` skipped; a path starting with `lost+found` is refused). A call may take 120 s (a box's: 20 s). Recorded as `data-rm` / `data-prune` with `host`; no `🧹` notice. No undo: `--dry-run` first. Deletes from a box outside `cleanable` (a plan with an undo, `huta data undo`) are *planned* ([A full data volume](data.md#planned)) |
+| `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]` | the operator's delete: like a box's, but anywhere in the volume (no `cleanable` needed, no `data.maint`), still as the app's user, confined to the volume, never following a symlink, under the target and data locks. A cleanable directory named itself is emptied and kept; `prune ''` works on the whole volume (`lost+found` skipped; a path starting with `lost+found` is refused). A call may take 120 s (a box's: 20 s). Recorded as `data-rm` / `data-prune` with `host`; no `🧹` notice. No undo: `--dry-run` first. (A box's delete outside `cleanable` is a plan with an undo instead) |
+| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, and the recent rm/prune events |
+| `huta data undo <id>` | put a delete plan's files back (`applied` or `needs-human`): under the target and data locks, with every container of the target stopped, each file copied aside goes back where **nothing has that name now** (never replacing), with its mode (without setuid/setgid) and mtime, as the app's user; directories that are gone are made again. Prints what it put back and each path it skipped (`something has that name now`). Safe to run again. The copies are kept 7 days after the delete (`<backup dir>/<p>/<t>/undo/<id>/`), then the monitor tick removes them (event `data-undo`) |
+| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's unit runs (`--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome). Not for people |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |

@@ -181,7 +181,8 @@ does not exist yet.
   `traffic`, `crashes`, `diag`, `data du|ls`
 - [x] A warning to the owner when a data volume fills (85, 95, 99 % of blocks or inodes)
 - [x] Freeing room from a box in the directories `app.toml` declares `cleanable` (`huta data
-  rm|prune`, no tap, the owner told)
+  rm|prune`, no tap, the owner told); elsewhere in the volume, a plan the owner approves with
+  one tap, the files copied aside first (`huta data undo` for 7 days)
 - [x] Caddy as the edge with generated vhosts, Cloudflare Origin CA certificates, per-host SSL
   rules
 - [x] Crash recovery with `huta reconcile`; rollback as an approved plan

@@ -258,16 +258,18 @@ them). Inodes fill separately from blocks: `inodes 97%` means too many files.
 
 ### `huta data rm` and `huta data prune`
 
-**`ConfigError: cache-old/ is not in a cleanable directory of the live release (cleanable: cache/, logs/); deletes elsewhere need the owner (planned: D3)`**:
-a box may remove only inside the `[state] cleanable` directories of the **live** release, and
-matching is by whole path parts (`cache/` doesn't cover `cache-old/`). With `; nothing was
-removed` at the end, the request also held paths that were fine: nothing of it ran. Fix the
-path, or declare the directory in `app.toml` and release it (only if everything in it is
-disposable), or ask the owner. Deletes elsewhere with the owner's tap are *planned*.
+**`ConfigError: uploads/ is not in a cleanable directory of the live release (cleanable: cache/, logs/) and the other paths are: a request can't mix them (deletes outside cleanable need the owner's tap); send them apart. Nothing was removed`**:
+some paths of the request are in cleanable directories (removed at once) and some aren't (a
+plan the owner approves). Nothing of it ran. Send the cleanable paths in one request and the
+others in another. Matching is by whole path parts: `cache/` doesn't cover `cache-old/`.
 
-**`… (the live release declares no [state] cleanable directories) …`**: add `cleanable` to
-`[state]` in `app.toml` ([Contract](contract.md#state)) and get that release approved and live.
-A release that adds it but isn't live yet doesn't count.
+**I ran `huta data rm` and got `PLANNED: plan <id> asks the owner to delete …`**: every path
+was outside the live release's cleanable directories, so nothing was deleted yet: the owner
+gets a `🗑 DATA DELETE` message and approves it with one tap within 30 minutes. Follow it with
+`huta data runs <project> <target>`. On approval the site stops briefly, the files are copied
+aside and deleted ([A full data volume](data.md#9-deletes-outside-cleanable-the-owners-tap-and-an-undo)).
+If the files are disposable and come back, declare their directory `cleanable` in a release
+instead.
 
 **`ConfigError: nothing is live for myapp/prod: cleanable directories come from the live release`**:
 release first.
@@ -330,8 +332,70 @@ was left alone; don't move directories out of a cleanable directory).
 **I ran `rm` on `cache/` and the directory is still there**: a cleanable directory itself is
 kept and only emptied, so the app can go on writing to it. Directories inside it are removed.
 
-**There is no undo for `rm` or `prune`**: no copy is taken, because the repo declared the
-directories disposable. Use `--dry-run` first.
+**There is no undo for `rm` or `prune`**: in cleanable directories no copy is taken, because
+the repo declared the directories disposable. Use `--dry-run` first. Deletes outside cleanable
+(a plan) do have an undo: the operator's `huta data undo <id>`, for 7 days.
+
+### Deletes outside cleanable (a plan the owner approves)
+
+**`ConfigError: deletes outside the cleanable directories are off for myapp/prod (the registry's data.rm); ask the operator`**:
+the operator doesn't allow delete plans from boxes on this target. Ask, and say what you want
+removed and why.
+
+**`ConfigError: box dev is not the configured pull container; ask the operator`** (also `box dev
+is no longer enrolled (huta revoke)`, `there is no push transport on this host`): a delete plan
+is bound to the box and the transport it was asked over, checked at the request, at approval
+and before the delete runs. Ask from a box the operator set up for this project.
+
+**`ConfigError: nowhere to copy the files aside; ask the operator`**: the host has no
+`[backup]` directory, so there would be no undo: huta makes no plan. Tell the owner.
+
+**`ConfigError: the backup directory has 1.2 GiB free, too little to copy 3.1 GiB aside; ask the operator`**:
+the copy needs the bytes plus 5 % and 256 MiB on the host's backup disk. Narrow the request
+(several smaller plans, one after another), or ask the operator for room. At approval the
+same check fails the plan (`failed: …; nothing was deleted`).
+
+**`ConfigError: a delete plan of myapp/prod is open: 7c1e09a2 waits for the owner (it expires 30 minutes after it was made); one at a time (huta data runs myapp prod)`**
+(or `… is being applied`): one open delete plan per target. Wait for the owner's answer or the
+outcome, or for 30 minutes.
+
+**`ConfigError: the request covers more than 20 000 entries; narrow it (a deeper path, or prune with --older-than or --name)`**,
+**`the walk took longer than 20 s; narrow it …`**: one plan lists at most 20 000 entries and
+the walk has 20 s. Name deeper directories, or prune by age or name, in several plans.
+
+**`ConfigError: … nothing to delete: none of the paths exist`** / **`nothing there matches`**:
+check the paths with `huta data du`, the age and `--name` for `prune`. Fifos, sockets and
+devices are never deleted (`note: N entries are not files, symlinks or directories`).
+
+**`ConfigError: nothing is live for myapp/prod: a delete plan is checked against the live release`**:
+release first.
+
+**`ConfigError: a release or data operation of myapp/prod was interrupted; the operator runs huta reconcile myapp prod first`**:
+tell the owner.
+
+**The plan was superseded at approval**: the reason is in `huta data runs` and the Telegram
+message: `a release went live since the delete was planned`, `the manifest changed since
+planning`, `box dev is no longer granted myapp`, `deletes outside cleanable directories were
+turned off (data.rm) since planning`, or `approval expired (30 min)`. Ask again if it still
+makes sense; the walk runs again on what is there now.
+
+**The plan ended `applied` with `N changed and skipped`**: those files were rewritten (or new
+ones appeared in a listed directory) between your request and the approval. They no longer
+matched the manifest, so they stayed, with their directories. Ask again for them if needed.
+
+**The plan ended `failed … ; nothing was deleted`**: something failed before the first delete
+(no room for the copy, a job kept the target busy for 30 minutes, the volume not mounted, an
+interruption). The partial copy is gone and the site runs again. Ask again once the cause is
+fixed.
+
+**The plan ended `needs-human`: `interrupted after deleting started; the undo copy holds every matched file (huta data undo 7c1e09a2)`**:
+huta stopped while it was deleting, so part was deleted. (Interrupted after the last delete, a
+plan ends `applied … (finished by reconcile)` instead; before the first, `failed`.) The site runs again. Tell the owner: the operator decides whether to put the
+files back (`huta data undo`) or keep it so.
+
+**The site was down for a moment after the owner approved**: expected. Every container of the
+target stops while the files are copied aside and deleted, so nothing writes meanwhile, and
+starts again after. If the operator had stopped the target (`huta stop`), it stays stopped.
 
 ## Transport errors
 
@@ -436,6 +500,10 @@ the owner approves on the command line, or you submit again.
 
 **`huta is unavailable; use sudo huta approve on the host`**: the relay could not reach the
 host's press service. The owner approves on the command line instead.
+
+A press on **✅ Delete (copied aside first)** (a `🗑 DATA DELETE` plan) answers `Deleting in
+<project> → <target> (copied aside first)…` when it started the delete; the message is then
+edited with the outcome.
 
 **`huta: <ExceptionType>`**: the host failed while handling the press. The owner uses the command
 line; tell the operator.
