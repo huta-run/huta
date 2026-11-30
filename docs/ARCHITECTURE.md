@@ -111,6 +111,8 @@ env = { PUBLIC_ORIGIN = "https://hello.example.org" }
 secrets = ["API_TOKEN"]        # /etc/huta/secrets/<project>/<NAME>, set with `huta secret set`
 upstreams = ["vpn-exit"]       # names from huta.toml [upstreams.*]
 data = { size = "2g", backup = "hourly", concurrent = false }
+# also browse = "dirs" ("off" | "dirs" | "files") and warn = 85 (50..99): huta data du|ls and the
+# data warning (docs/PLAN-data-files.md); kept in the plan only when not at their default
 access_log = true
 logs = { days = 7, max = "200m", boxes = true, jobs = false }   # huta logs (the defaults)
 crashes = 11                   # Bugsink project id (huta crashes)
@@ -293,7 +295,8 @@ that server.
   (state, started, restarts, exit code, OOMKilled), its cgroup v2 files (found from its pid and
   checked by name: `memory.current/peak/max/events`, `pids.current/peak/max/events`,
   `cpu.stat` over 1 s, `cpu.max`), one health request to the live slot (`recipe._get_json`:
-  no proxy, no redirect, capped, 3 s), `statvfs` of the data mount, `last.json` of the backup,
+  no proxy, no redirect, capped, 3 s), `statvfs` of the data mount (in a child with a 5 s
+  deadline: blocks and inodes, ⚠️ at the registry's `data.warn`), `last.json` of the backup,
   and established connections from the target's subnet to ports 4880..4899 (`ss`). Failure to
   read any of it never fails the status.
 
@@ -329,6 +332,61 @@ content.
   `recipe.effective`, so adding or changing one shows in the plan.
 - **Crash:** a dead huta leaves the container and the snapshot; the next diag of the target
   removes both (`docker rm -f` by name, `rm -rf` of `.diag-*`).
+
+## A data volume's use (`datause.py`, `datafs.py`; docs/PLAN-data-files.md D1)
+
+Built: the warning, the status line and the read-only `du`/`ls`. Planned: `cleanable` and
+`huta data rm|prune` without a tap (D2), approved deletes with an undo copy (D3), `[[maint]]`
+(D4); a one-off command (D5) is deferred.
+
+- **Registry.** `data.browse` (`"off"`, `"dirs"` default, `"files"`) and `data.warn` (50..99,
+  default 85). `cfg` keeps a key in `t.data` only when it is not at its default, because
+  `recipe.effective` spreads `t.data` into the plan: targets that don't set them plan exactly
+  as before (goldens unchanged).
+- **Warning.** A step of `huta monitor tick` (`DU.warn_tick`), with or without `[monitoring]`,
+  after `M.tick` and outside its probe lock, under its own `flock` (`<state>/monitor/
+  data.lock`, non-blocking: a tick still running is skipped). For each mounted data volume,
+  `statvfs` in a forked child with a 5 s deadline (a frozen volume blocks it; the child is
+  killed and reaped by a daemon thread). Blocks and inodes are tracked separately against
+  `warn`, 95 and 99 %; a fired level re-arms when use falls 5 points below it. The fired levels
+  are in `<state>/monitor/data.json`, written **before** the event `data-warn` and the send, so
+  a crash can't repeat a notice. The notice is one plain Telegram message to the history chat
+  and topic (`notify.send`: no buttons, sendMessage tried again only when the connection never
+  opened), HTML-escaped, with the room the host disk has to grow the volume (`data.max_size`:
+  `_check_room`'s rule solved for the size). Without Telegram, only the event.
+- **du/ls** (op `data`, actions `du` and `ls`; the host CLI's `huta data du|ls`). The project
+  grant as for every op, then `browse` (the host CLI ignores it), `--depth` (default 2, at most
+  3 with `"dirs"`, 4 with `"files"`), mounted, then the data lock `Store.acquire(<p>,
+  "_data-<t>", wait=0)` ("a data operation of p/t is running; try again"). D2–D4's mutations
+  will take the target lock first, then this one.
+- **The walker** (`datafs.walk`), in a forked child: closes every fd but its answer pipe
+  (stdin/out/err to /dev/null), opens the mount point (`O_DIRECTORY|O_NOFOLLOW`, as root: its
+  parent is root-only) and checks the fd's `st_dev` against the loop device's `st_rdev`
+  (`data.volume_dev`), sets `PR_SET_DUMPABLE` 0 and `PR_SET_NO_NEW_PRIVS`, rlimits (fds,
+  1 GiB of memory, cpu, no file writes, no core), then `setgroups([])`, `setresgid`,
+  `setresuid` to the project uid (only when root: the tests run as a user), and
+  `PR_SET_DUMPABLE` 0 again (a uid change resets it to `fs.suid_dumpable`). The asked directory
+  and every directory below are opened with `openat2` (ctypes, syscall 437; `RESOLVE_BENEATH |
+  RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV`; `ENOSYS` is a refusal). The
+  walk is depth first with `os.scandir` on fds and `lstat` only, each directory opened when its
+  turn comes (fds about the depth of the tree): fifos and devices are counted, never opened;
+  symlinks are counted as themselves; `lost+found` at the top is skipped; another device is
+  skipped; hard links counted once by `(dev, ino)`. Budgets: 200 000 entries and 20 s in the
+  child (the answer says "AT LEAST"), 25 s in the parent (kill). The child answers JSON over
+  the pipe (≤ 4 MiB). Paths from a box: ≤ 1024 bytes, components 1..255 bytes, no NUL, `.`,
+  `..`, empty component or leading `/` (`datafs.check_rel`, also in `proto`).
+- **Answers.** du: the 40 largest directories to the depth (allocated `st_blocks * 512`,
+  apparent, file count, for the whole subtree), with `"files"` the 20 largest files; ls: up to
+  500 entries of one directory, largest first (type, allocated, mtime, name). Every name passes
+  `logs.gate` (the project's `log_drop`, `cfg.redact`, the target's box needles), then control,
+  format and bidi characters become `\u…`. The text is at most 64 KiB. Events `data-du` /
+  `data-ls`: who, entries, duration, whether cut; a refused or timed-out read gets one too, with
+  only its outcome (`refused (busy)`, `(timeout)`, `(not mounted)`, …); never names.
+- **No lookup on the volume outside a deadline.** `data.mounted` reads /proc/self/mountinfo
+  (not `ismount`, which stats the mount), and every statvfs child closes all fds but its pipe
+  first, so a child stuck on a frozen volume holds no lock of the parent (the warning's flock,
+  the data lock). The warning goes through the volumes from a cursor kept in `data.json`, as
+  the probe does, so slow volumes early in the list can't starve the rest of its 40 s.
 
 ## Monitoring (`monitor.py`)
 
@@ -644,11 +702,14 @@ huta secret list|set|rm _platform [NAME]   the host's own tokens (never given to
 huta env list|rm|discard <project> <target> [NAME…]   a target's box env: rm is staged (applied by the next
                                           approved release; at once with box_env = false), discard drops staged edits
 huta monitor status|ensure <project> <target>   what is wired up (and the last probe) / make what is missing
-huta monitor tick                        probe public health, watch windows, ping checks (huta-monitor.timer)
+huta monitor tick                        probe public health, watch windows, ping checks, and (always)
+                                         the data warning (huta-monitor.timer)
 huta watch <release>                     the release's watch window and why
 huta snapshot list|show|rm|sweep [id | project [target]]   data snapshots: records and their sweep
 huta snapshot prepare <project> <target> <name> | export <id> --out FILE|-   host-made snapshot, operator's copy
 huta data status|ensure|import|export <project> <target> [dir | path…]
+huta data du|ls <project> <target> [DIR] [--depth N]   what fills the volume (datause.py); rm,
+                                         prune, undo planned (docs/PLAN-data-files.md)
 huta backup <project> <target>           consistent copy + ship (the timer runs it)
 huta job list|run <project> <target> [name]
 huta units <project> <target>            rewrite job and backup timers from the live release
@@ -718,12 +779,14 @@ Both are available and carry the same request (`src/huta/proto.py`) into the sam
 
 **Request rules (both):** one JSON object, at most 16 KB, duplicate keys refused, `v` must be
 the integer `1`, fields exact per op (`submit`, `status`, `log`, `jobs`, `secret`, `snapshot`,
-`snapshot-list`, `snapshot-status`, `snapshot-rm`; `credentials` push only;
+`snapshot-list`, `snapshot-status`, `snapshot-rm`, `env`, `data`; `credentials` push only;
 `digest` required on a push submit and refused on pull), names matched in full. Snapshot ops:
 `snapshot` {project, target, snapshot, optional reason (≤ 200 printable characters, one line,
 no control or bidi characters; redacted before it is stored)}, `snapshot-list` {project,
 target}, `snapshot-status` and `snapshot-rm` {project, target, snapshot_id (8 hex)};
-`snapshot-get` (push, a header line then the bytes) is *planned* (S4). A request id
+`snapshot-get` (push, a header line then the bytes) is *planned* (S4). `data` {project,
+target, action `du`|`ls`, optional dir (`datafs.check_rel`), optional depth (du, 1..4)};
+its actions `rm`, `prune`, `runs` and op `maint` are *planned* (docs/PLAN-data-files.md). A request id
 (16 hex) can be used **once**, across both transports; a retry needs a new id (the client makes
 one per call). Every answer is `{"v": 1, "id": <id or null if unparsable>, "ts": <unix>, "ok":
 ..., ...}`; the client refuses an answer whose id is not its request's. Who sent a request is
@@ -1049,7 +1112,9 @@ docs/PLAN-snapshot.md, question 10).
 ## Not yet
 
 Unattended releases, plain (non-Cloudflare) TLS, snapshot delivery over push and snapshots of
-Postgres targets (docs/PLAN-snapshot.md, S4 and S5), monitoring hooks beyond their remote
+Postgres targets (docs/PLAN-snapshot.md, S4 and S5), freeing room on a data volume from a box
+(`cleanable`, `huta data rm|prune`, approved deletes, `[[maint]]`; docs/PLAN-data-files.md
+D2–D4), monitoring hooks beyond their remote
 resources (docs/PLAN-monitoring.md), plain-HTTP egress.
 
 v2 is built (`DESIGN-v2.md`, `BUILD-v2.md`): several containers per target, Postgres per

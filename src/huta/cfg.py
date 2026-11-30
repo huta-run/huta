@@ -1074,9 +1074,10 @@ def load_project(name: str, etc: Path = ETC) -> Project:
             raise ConfigError(f"{tw}: upstreams must be a list of names")
         data = t.get("data")
         if data is not None:
-            if not isinstance(data, dict) or set(data) - {"size", "backup", "concurrent"}:
+            if not isinstance(data, dict) \
+                    or set(data) - {"size", "backup", "concurrent", "browse", "warn"}:
                 raise ConfigError(f"{tw}: data = {{ size = \"2g\", backup = \"daily\", "
-                                  "concurrent = false }")
+                                  "concurrent = false, browse = \"dirs\", warn = 85 }")
             if not isinstance(data.get("concurrent", False), bool):
                 raise ConfigError(f"{tw}: data.concurrent must be true or false")
             nbytes = size_bytes(data.get("size", ""), f"{tw} data.size", 64 << 20, 512 << 30)
@@ -1085,8 +1086,22 @@ def load_project(name: str, etc: Path = ETC) -> Project:
                 raise ConfigError(f"{tw}: data.backup must be hourly, daily, off or an OnCalendar")
             # concurrent: the operator allows two releases on this data at once (both the host
             # and the repo's concurrent_safe must say so; design reviews: codex #5, grok #5).
+            browse = data.get("browse", "dirs")
+            if browse not in ("off", "dirs", "files"):
+                raise ConfigError(f"{tw}: data.browse must be off, dirs or files")
+            warn = data.get("warn", 85)
+            if type(warn) is not int or not 50 <= warn <= 99:
+                raise ConfigError(f"{tw}: data.warn must be a whole percent, 50..99")
             data = {"size": data["size"].lower(), "bytes": nbytes, "backup": backup,
                     "concurrent": bool(data.get("concurrent", False))}
+            # Only a key away from its default is kept: the plan's `effective` holds this
+            # table, and a target that doesn't use them must plan exactly as before (goldens).
+            # browse: what huta data du|ls may name for a box; warn: the data warning's percent
+            # (docs/PLAN-data-files.md).
+            if browse != "dirs":
+                data["browse"] = browse
+            if warn != 85:
+                data["warn"] = warn
         adopt = t.get("adopt", "")
         if adopt and (not isinstance(adopt, str)
                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.caddy", adopt)):

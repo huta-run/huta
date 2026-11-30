@@ -49,8 +49,21 @@ def unit_name(where: Path) -> str:
     return _run(["systemd-escape", "--path", "--suffix=mount", str(where)]).stdout.strip()
 
 
+def _unescape(field: str) -> str:
+    """A mountinfo path: space, tab, newline and backslash are written as \\ooo."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
 def mounted(where: Path) -> bool:
-    return os.path.ismount(where)
+    """Whether something is mounted at `where`, from /proc/self/mountinfo: no lookup on the
+    mounted filesystem, so a stuck or frozen volume can't hang the caller (status, the data
+    warning) before its read gets a deadline."""
+    want = os.path.abspath(where)
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as f:
+            return any(len(x := line.split(" ")) > 4 and _unescape(x[4]) == want for line in f)
+    except OSError:
+        return os.path.ismount(where)
 
 
 def loop_device(where: Path) -> str:
@@ -136,18 +149,24 @@ def _fs_bytes(dev: str) -> int:
     return blocks * size
 
 
+def _outstanding(platform: Platform, img: Path) -> int:
+    """What every other huta volume and scratch image may still grow into (sparse files)."""
+    outstanding = 0
+    for other in [*(platform.state_dir / "data").glob("*/*.img"),
+                  *(platform.state_dir / "snapshots").glob("*/*/*/scratch.img")]:
+        if other != img and other.is_file() and not other.is_symlink():
+            st = other.stat()
+            outstanding += max(0, st.st_size - st.st_blocks * 512)
+    return outstanding
+
+
 def _check_room(platform: Platform, t: Target, img: Path) -> None:
     """Sparse images don't reserve space: refuse to create or grow one unless the disk could
     hold every huta volume full, plus a reserve (design #17, code review #7)."""
     have = img.stat().st_size if img.exists() else 0
     if t.data["bytes"] <= have:
         return
-    outstanding = 0          # what all other volumes may still grow into
-    for other in [*(platform.state_dir / "data").glob("*/*.img"),
-                  *(platform.state_dir / "snapshots").glob("*/*/*/scratch.img")]:
-        if other != img and other.is_file() and not other.is_symlink():
-            st = other.stat()
-            outstanding += max(0, st.st_size - st.st_blocks * 512)
+    outstanding = _outstanding(platform, img)
     used_now = (img.stat().st_blocks * 512) if img.exists() else 0
     s = os.statvfs(img.parent)
     free = s.f_bavail * s.f_frsize
@@ -156,6 +175,39 @@ def _check_room(platform: Platform, t: Target, img: Path) -> None:
         raise DataError(f"not enough disk for a {t.data['size']} volume: {free >> 30} GiB free, "
                         f"{need >> 30} GiB needed (every volume full, plus a "
                         f"{RESERVE >> 30} GiB reserve)")
+
+
+def max_size(platform: Platform, t: Target) -> int | None:
+    """The largest size `huta data ensure` would grow this volume to today: _check_room's
+    rule solved for the size (every other volume full, plus the reserve). None when the image
+    or its disk can't be read."""
+    img, _where = data_paths(platform, t)
+    try:
+        used_now = img.stat().st_blocks * 512
+        s = os.statvfs(img.parent)
+        return max(0, s.f_bavail * s.f_frsize - _outstanding(platform, img) - RESERVE + used_now)
+    except OSError:
+        return None
+
+
+BROWSE = ("off", "dirs", "files")
+BROWSE_DEFAULT, WARN_DEFAULT = "dirs", 85
+
+
+def browse(t: Target) -> str:
+    """What `huta data du|ls` may name for a box (registry data.browse; docs/PLAN-data-files.md)."""
+    return (t.data or {}).get("browse", BROWSE_DEFAULT)
+
+
+def warn_at(t: Target) -> int:
+    """The percent of blocks or inodes that sends the data warning (registry data.warn)."""
+    return int((t.data or {}).get("warn", WARN_DEFAULT))
+
+
+def volume_dev(where: Path) -> int:
+    """The st_dev the mounted volume's files carry: its loop device's number. The walker checks
+    its mount fd against it, so a path that isn't this volume is never walked."""
+    return os.stat(loop_device(where)).st_rdev
 
 
 def usage(platform: Platform, t: Target) -> tuple[int, int] | None:

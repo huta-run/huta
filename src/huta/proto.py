@@ -38,6 +38,13 @@ kernel (the socket peer's uid).
    "snapshot_id": "<8 hex>"}
   {"v": 1, "id": "...", "op": "snapshot-rm", ...same as snapshot-status}
                        (docs/PLAN-snapshot.md; a box sees only its own snapshots, huta's facts)
+  {"v": 1, "id": "...", "op": "data", "project": "hello", "target": "prod", "action": "du"
+   [, "dir": "uploads/", "depth": 2]}     (action du: directory sizes and file counts; ls:
+                                           one directory's entries, only with the registry's
+                                           data.browse = "files"; dir relative to the data
+                                           path, omitted = the top; depth: du only, 1..4)
+                       (docs/PLAN-data-files.md, D1: read-only, walked as the project's user
+                        and confined to the volume; rm, prune and maint are planned)
 
 Every answer carries "huta": the host's installed revision, so a client can tell it is outdated.
 """
@@ -50,7 +57,7 @@ import re
 MAX_REQUEST = 16 * 1024
 OPS = {"submit", "status", "log", "jobs", "logs", "egress-log", "traffic", "crashes", "diag",
        "credentials", "client", "secret", "snapshot", "snapshot-list", "snapshot-status",
-       "snapshot-rm", "env"}
+       "snapshot-rm", "env", "data"}
 MAX_SECRET = 8 * 1024    # characters; the client also checks the encoded request fits MAX_REQUEST
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 FIELDS = {
@@ -71,7 +78,9 @@ FIELDS = {
     "snapshot-status": {"project", "target", "snapshot_id"},
     "snapshot-rm": {"project", "target", "snapshot_id"},
     "env": {"project", "target", "action"},          # a target's box env (docs/PLAN-box-env.md)
+    "data": {"project", "target", "action"},         # du|ls of the data volume (datause.py)
 }
+DATA_ACTIONS = {"du", "ls"}
 ENV_ACTIONS = {"set": {"values"}, "rm": {"names"}, "discard": set(), "list": set(),
                "apply": set(), "check": {"batch"}}
 ENV_OPTIONAL = {"discard": {"names"}, "set": {"part"}}
@@ -80,7 +89,8 @@ ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 OPTIONAL = {"submit": {"digest", "images"},  # push: the digest the box pushed; several images
             "logs": {"since", "until", "grep", "tail", "slot", "release", "job", "component"},
             "egress-log": {"since", "until"}, "traffic": {"since", "until"},
-            "crashes": {"since"}, "snapshot": {"reason"}, "env": {"values", "names", "batch", "part"}}
+            "crashes": {"since"}, "snapshot": {"reason"}, "env": {"values", "names", "batch", "part"},
+            "data": {"dir", "depth"}}
 WHEN = r"\d{1,6}[smhd]|\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?Z?"   # = logs.WHEN_PATTERN
 PUSH_ONLY = {"credentials"}
 ID = re.compile(r"[0-9a-f]{16}")
@@ -158,6 +168,8 @@ def parse(raw: bytes) -> dict:
     _str(d, "grep", r"[^\x00-\x1f\x7f]{1,200}")
     if op == "env":
         _env(d)
+    if op == "data":
+        _data(d)
     if "tail" in d and not (type(d["tail"]) is int and 1 <= d["tail"] <= 5000):
         raise RequestError("tail must be 1..5000")
     if "value" in d:
@@ -172,6 +184,22 @@ def parse(raw: bytes) -> dict:
                                "without control characters (a multi-line secret is set by the "
                                "operator on the host)")
     return d
+
+
+def _data(d: dict) -> None:
+    """op data: the action, and the directory by datafs's rule (the host checks it again
+    before it resolves anything, from the mount's fd)."""
+    from .datafs import DataFsError, check_rel
+    if not isinstance(d["action"], str) or d["action"] not in DATA_ACTIONS:
+        raise RequestError(f"data action must be one of {sorted(DATA_ACTIONS)}")
+    if "dir" in d:
+        try:
+            check_rel(d["dir"])
+        except DataFsError as e:
+            raise RequestError(f"bad dir: {e}") from None
+    if "depth" in d and (d["action"] != "du" or type(d["depth"]) is not int
+                         or not 1 <= d["depth"] <= 4):
+        raise RequestError("depth is for du only, 1..4")
 
 
 ENV_VALUE = re.compile(r"[^\x00-\x1f\x7f]{1,%d}" % MAX_SECRET)

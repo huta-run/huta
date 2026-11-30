@@ -197,6 +197,65 @@ file is needed to redact its logs; ask the operator.
 **`status` says `now: not available`**: the host couldn't read the containers' state; the
 release list above it is still right. Ask the operator if it persists.
 
+## A full data volume
+
+What each answer of `huta data du|ls` means ([A full data volume](data.md) has the whole story).
+
+**`ConfigError: myapp/prod has no data volume (no data in the host registry)`**: the target
+has no data volume, so there is nothing to read.
+
+**`ConfigError: browse is off for myapp/prod (the registry's data.browse); ask the operator`**:
+the operator turned `du` and `ls` off for this target, usually because its directory names are
+users' data. Ask for `browse = "dirs"` and say why you need it.
+
+**`ConfigError: huta data ls needs browse = "files" for myapp/prod (it is "dirs": directory sizes only); huta data du shows them`**:
+file names aren't allowed on this target. `huta data du` still shows which directories are
+large. If you need the names to act, ask the operator for `"files"`.
+
+**`ConfigError: --depth must be 1..3 for myapp/prod (browse = "dirs")`**: use a smaller
+`--depth`, or name a directory to start lower (`huta data du myapp prod uploads/originals`).
+The limit is 4 with `"files"`.
+
+**`ConfigError: --depth is for huta data du`**: `ls` lists one directory; leave out `--depth`.
+
+**`ConfigError: the data volume of myapp/prod is not mounted; ask the operator (huta data ensure myapp prod)`**:
+tell the owner. The operator mounts it with `huta data ensure`.
+
+**`ConfigError: a data operation of myapp/prod is running; try again`**: one data read per
+target at a time, and a second one is refused, not queued. Try again in a few seconds.
+
+**`ConfigError: the data volume of myapp/prod did not answer in 25 s (a backup may have it frozen); try again in a minute`**:
+a backup freezes the volume for a moment. Try again; if it persists, tell the owner.
+
+**`ConfigError: uploads/x: no such directory`** (also `not a directory`): the path is relative
+to the data path. Run `huta data du` one level up to see what is there.
+
+**`ConfigError: uploads/x: the directory is or passes through a symlink; refused`** (also
+`the directory leaves the data volume; refused`): the walk never follows a symlink and never
+leaves the volume. Name the real directory.
+
+**`ConfigError: uploads/x: the app's user can't read that directory`**: the walk runs as the
+app's own user, so what the app can't read isn't shown. Fix the permissions in the app.
+
+**`RequestError: bad dir: …`**: the directory broke the path rules: relative to the data path,
+no leading `/`, no `.` or `..`, no empty component (`a//b`), components up to 255 bytes, at
+most 1024 bytes in all. **`depth is for du only, 1..4`**: as it says.
+
+**`ConfigError: this host's kernel has no openat2 (Linux 5.6 or later): huta data can't read the volume safely here; ask the operator`**:
+the host can't confine the walk, so it refuses. Only the operator can fix this (a newer kernel).
+
+**The answer starts with `AT LEAST: the walk stopped after 200 000 entries`** (or `20 s`):
+every number is a lower bound. Name a smaller directory to get exact numbers.
+
+**A name shows as `‹name withheld (log_drop)›` or `‹redacted›`, or has `\u202e` in it**: names
+pass the same gate as logs. A name that holds a `log_drop` string or a secret value is hidden,
+and control and bidi characters are shown escaped so that they can't fake the output.
+
+**The data warning came, but `du` shows less than the warning said.** `du` counts what the
+app's user can read, and hard links once. A deleted file that a process still holds open is
+in neither, but keeps its blocks until that process ends (a release or `huta restart` frees
+them). Inodes fill separately from blocks: `inodes 97%` means too many files.
+
 ## Transport errors
 
 **`RequestError: this request id was already used`**: every request id is accepted once, across

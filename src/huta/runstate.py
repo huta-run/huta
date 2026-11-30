@@ -191,14 +191,8 @@ def runtime_text(platform: Platform, st, project: Project, t: Target) -> str:
     if len(lines) == 1:
         lines.append("no slot containers")
     if t.data:
-        where = R.data_paths(platform, t)[1]
-        if D.mounted(where):
-            v = os.statvfs(where)
-            size, free = v.f_blocks * v.f_frsize, v.f_bavail * v.f_frsize
-            lines.append(f"data: {_mib(size - free)} used of {_mib(size)}"
-                         f" ({(size - free) * 100 / size:.0f} %)" if size else "data: empty volume")
-        else:
-            lines.append("data: not mounted")
+        from .datause import use_line
+        lines.append(use_line(platform, t))      # blocks and inodes, ⚠️ at the warn level
         lines.append(f"backup: {D.last_backup_text(platform, t)}")
     if t.egress_allow or t.upstreams:
         n = egress_open(t)

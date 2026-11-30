@@ -142,8 +142,11 @@ filesystem of a fixed size (the operator's `data.size`), mounted read-write at t
 components that name it and in every job that runs in one of them.
 
 - It is owned by the project uid, mode 0700. It contains an empty `lost+found` (root's, leave it).
-- When it is full, writes fail with "no space left". `huta data status` shows the use. The
+- When it is full, writes fail with "no space left". The owner gets a Telegram warning at the
+  registry's `data.warn` (default 85 %) of blocks or inodes, and again at 95 and 99 %.
+  `huta status` shows the use; `huta data du` and `huta data ls` show what fills it. The
   operator can grow it (never shrink); the next release or `huta data ensure` applies it.
+  [A full data volume](data.md) says what to do, step by step.
 - Nothing else is writable except `/tmp` (tmpfs, lost on restart).
 
 ### Postgres

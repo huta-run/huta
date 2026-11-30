@@ -405,6 +405,37 @@ def history(platform, st: S.Store, rid: str, create: bool = True, timeout: float
         return False
 
 
+def send(platform, st: S.Store, text: str, timeout: float = 15) -> bool:
+    """A plain message (no buttons, not tied to a release) where the history goes: the data
+    warning (docs/PLAN-data-files.md). text is HTML (parse_mode), escaped by the caller.
+    Never raises. True when sent; False without Telegram or when the send failed (an event).
+    Tried again only when it never left (no connection): a timeout may have delivered it."""
+    try:
+        token = _token(platform)
+        if not token:
+            return False
+        t = platform.telegram
+        payload = {"chat_id": t["history_chat"], "text": text, "parse_mode": "HTML",
+                   "disable_web_page_preview": True}
+        if t.get("history_thread"):
+            payload["message_thread_id"] = t["history_thread"]
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                _call(token, "sendMessage", payload, max(1.0, end - time.monotonic()))
+                return True
+            except Exception as e:  # noqa: BLE001
+                if not _not_sent(e) or end - time.monotonic() < 3:
+                    raise
+                time.sleep(1)
+    except Exception as e:  # noqa: BLE001
+        try:
+            st.event("notify-failed", f"telegram message: {type(e).__name__}")
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+
+
 EDIT_TRY = 10          # seconds for one try of an edit; a retry needs at least 3 s left
 
 

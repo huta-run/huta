@@ -78,8 +78,8 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 
 - `huta status <project> <target>`: the target's last 10 releases, then its containers now
   (per slot: release, state, restarts, last exit, OOM kill; memory, pids and cpu against the
-  limits with the kernel's event counters; a health request now; data use, last backup and
-  ship; open egress connections);
+  limits with the kernel's event counters; a health request now; data use (blocks and inodes,
+  ⚠️ at the warn level), last backup and ship; open egress connections);
 - `huta log <release>`: its last 50 events (a slot that failed to start: its exit code, OOM
   kill and restarts as `slot-state`);
 - `huta jobs <project> <target>`: the live release's jobs, next runs and recent outcomes;
@@ -92,12 +92,16 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 - `huta crashes <project> <target>`: the target's Bugsink issues with stack traces;
 - `huta diag <project> <target> <name>`: a `[[diag]]` from `app.toml`, run from the live image
   without network or secrets, against the last backup copy, read-only;
+- `huta data du <project> <target> [DIR]`: what fills the data volume, directory sizes and file
+  counts; `huta data ls` lists one directory's files where the operator set `browse = "files"`
+  ([A full data volume](data.md)). Read-only, walked as the app's user;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
   `huta logs` and `huta crashes` with that name;
 - `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
   after the owner approves it ([below](#data-snapshots)).
 
-You never get a shell, Docker access or the data directory. Raw data export exists on the
+You never get a shell, Docker access or the data directory (`du` and `ls` show sizes and
+names, never contents; deleting from a box is *planned*). Raw data export exists on the
 host only: the owner runs `sudo huta data export` and decides what to hand over.
 
 ## Data snapshots

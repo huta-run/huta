@@ -118,7 +118,7 @@ cp llms.txt llms.md
 { cat llms.txt
   printf '\n\n---\n\n<!-- https://huta.run/host.md -->\n\n'; cat host.md
   printf '\n\n---\n\n<!-- https://huta.run/install.md -->\n\n'; cat install.md
-  for f in start contract runtime moving dockerfile commands transports approval rules faq; do
+  for f in start contract runtime data moving dockerfile commands transports approval rules faq; do
   printf '\n\n---\n\n<!-- https://huta.run/docs/%s.md -->\n\n' "$f"; cat "docs/$f.md"; done; } > llms-full.txt
 cp llms-full.txt llms-full.md
 ```

@@ -1,6 +1,6 @@
 # huta
 
-> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), and `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy). Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
+> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy), and `huta data du|ls` (what fills the data volume: directory sizes and file counts, and file names where the operator allows them; the owner gets a Telegram warning at 85, 95 and 99 % of blocks or inodes). Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
 
 If you are an agent running on an empty server and asked to **set it up as a huta host**, follow https://huta.run/host.md step by step (it diagnoses the server first, then asks the human before each change). If you are an agent asked to **install the huta client** on a machine, follow https://huta.run/install.md step by step (it tells you what to ask the human and what to confirm before touching the server). If you are an agent asked to deploy a project with huta, read the start page first, check its prerequisites, then follow it in order. Everything is also in one file: https://huta.run/llms-full.md
 
@@ -13,12 +13,13 @@ This index is served as https://huta.run/llms.md; `/llms.txt` and `/llms-full.tx
 - [Start here](https://huta.run/docs/start.md): prerequisites to check first, then the checklist: what to add to the repo, how to test, build and submit, what you cannot do, what to tell the human
 - [Contract](https://huta.run/docs/contract.md): every `deploy/app.toml` key (`[state]`, `data`, `concurrent_safe`, `[[smoke]]`, `[[jobs]]`, `[[snapshot]]`) and what huta refuses, the TOML top-level-keys pitfall, enforced image rules vs recommended patterns, `/healthz`, the host registry fields the operator fills in
 - [Runtime](https://huta.run/docs/runtime.md): what the app gets at run time and how to write it: secrets and env, egress through `HTTPS_PROXY` (no DNS), upstreams, the data volume (one writer vs concurrent, per-slot files, backups), jobs, smoke checks and automatic revert, the headers the app receives (`CF-Connecting-IP`)
+- [A full data volume](https://huta.run/docs/data.md): the warning at 85 % (blocks or inodes), the `huta status` data line, `huta data du` and `huta data ls` with real output, what the registry's `browse` allows, what to do next (cleanup in code or a job, ask to grow `data.size`), the refusals; deleting from a box and `[[maint]]` are planned
 - [Moving a live site](https://huta.run/docs/moving.md): taking over a site that already runs on the server: what to move into the image, data import, secrets import, adopting the old vhost at the first release
 - [Dockerfile patterns](https://huta.run/docs/dockerfile.md): copy-paste Dockerfiles for a tiny static site and a small HTTP service, and a local test
-- [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / snapshot / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
+- [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / data / snapshot / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
 - [Transports](https://huta.run/docs/transports.md): pull and push, setup for each (push: one host user `huta-<box>` per box), the request format, single-use request ids, snapshots in the outbox
 - [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, data snapshot plans (✅ Send), notifications
-- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes and diag), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
+- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, or set one target's own env with `huta env`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes, diag and data du/ls), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
 - [FAQ](https://huta.run/docs/faq.md): exact refusal messages and Telegram button replies, and what to do about each
 
 ## Optional
@@ -891,8 +892,9 @@ releases. If the project needs one of those, tell the human.
 - No host-side files: you never write compose files, vhosts, systemd units or the host
   registry. The host generates them.
 - No prod data from dev, and no logs beyond what the host gives you redacted: `huta status`,
-  `huta log`, `huta jobs`, `huta logs`, `huta egress-log`, `huta traffic`, `huta crashes` and
-  `huta diag` exist. `huta snapshot request` gets a copy of a target's data only as the repo's
+  `huta log`, `huta jobs`, `huta logs`, `huta egress-log`, `huta traffic`, `huta crashes`,
+  `huta diag` and `huta data du|ls` (what fills a data volume: sizes, and names where the
+  operator allows them; [data.md](data.md)) exist. `huta snapshot request` gets a copy of a target's data only as the repo's
   `[[snapshot]]` command sanitized it, and only after the owner approves that file (pull
   transport; push is *planned*; see [rules.md](rules.md#data-snapshots)).
   Raw data export is the owner's step on the host (`sudo huta data export`).
@@ -1458,7 +1460,7 @@ secrets = ["API_TOKEN"]          # names; values set with `huta secret set` on t
 job_secrets = { watch = ["CHAT_TOKEN"] }   # secrets only that job gets, never the web container
 egress = ["api.example.com:443", "*.cdn.example.net:443"]   # or "none" (default)
 upstreams = ["vpn-exit"]         # named host services from huta.toml [upstreams.*]
-data = { size = "2g", backup = "hourly", concurrent = false }
+data = { size = "2g", backup = "hourly", concurrent = false }   # + browse = "dirs", warn = 85
 access_log = true                # false: no access log for this site
 logs = { days = 7, max = "200m", boxes = true, jobs = false }   # huta logs (these are the defaults)
 crashes = 11                     # its Bugsink project id, for huta crashes (needs [crashes] in huta.toml)
@@ -1494,7 +1496,7 @@ see each other: the box is the unit huta can tell apart.
 | `job_secrets` | table | `{}` | job name → secret names given **only** to that job's runs (not to the web container); names as for `secrets`, not also in `env` or `secrets` |
 | `egress` | `"none"` or array | `"none"` | entries `host:port`, `*.suffix:port`, `*:port` or a literal `ip:port` (`[v6]:port`) |
 | `upstreams` | array | `[]` | names defined in `huta.toml` `[upstreams.<name>]` |
-| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`). Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
+| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99) ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
 | `access_log` | bool | `true` | |
 | `crashes` | int | | the target's Bugsink project id (`huta crashes`); with `monitor.errors` huta uses this project instead of making one |
 | `monitor` | table | | `{ uptime, jobs, errors, analytics }` booleans: what huta wires the target into (needs `[monitoring]` in `huta.toml`; `errors` needs `[monitoring.bugsink]`, `jobs` `[monitoring.healthchecks]`; `jobs` is *planned*). With `errors`, a release that gets `SENTRY_DSN` may also reach the Bugsink host on 443 |
@@ -1699,8 +1701,11 @@ filesystem of a fixed size (the operator's `data.size`), mounted read-write at t
 components that name it and in every job that runs in one of them.
 
 - It is owned by the project uid, mode 0700. It contains an empty `lost+found` (root's, leave it).
-- When it is full, writes fail with "no space left". `huta data status` shows the use. The
+- When it is full, writes fail with "no space left". The owner gets a Telegram warning at the
+  registry's `data.warn` (default 85 %) of blocks or inodes, and again at 95 and 99 %.
+  `huta status` shows the use; `huta data du` and `huta data ls` show what fills it. The
   operator can grow it (never shrink); the next release or `huta data ensure` applies it.
+  [A full data volume](data.md) says what to do, step by step.
 - Nothing else is writable except `/tmp` (tmpfs, lost on restart).
 
 ### Postgres
@@ -1855,6 +1860,225 @@ replace `Server`, and you shouldn't let it cache what a check looks at.
 - Access logs: one file per host on the server, unless the operator sets `access_log = false`
   (then none). If your privacy notes depend on "no access logs", ask for that and check the
   plan says `access log off`.
+
+
+---
+
+<!-- https://huta.run/docs/data.md -->
+
+# A full data volume
+
+A target with `state.kind = "data"` has its own filesystem of a fixed size: the operator's
+`data.size` in the host registry ([Runtime](runtime.md#data)). When it fills, every write fails
+with "no space left" (`ENOSPC`), and an app that can't answer `/healthz` on a full disk can't
+get a new release live either. This page is what to do from a dev box: see it coming, find what
+fills it, and get room back.
+
+What you can do today: read the warning, read `huta status`, and run `huta data du` and
+`huta data ls`, which are read-only. To free room you change the app (a cleanup in code or in a
+`[[jobs]]`) or ask the operator to grow the volume. Deleting from a box and running the repo's
+own maintenance code on the live volume are *planned* (see [Planned](#planned)).
+
+## 1. The warning
+
+`huta monitor tick` runs every minute on the host and looks at each mounted data volume. When
+blocks **or** inodes reach the registry's `data.warn` (default 85 %), and again at 95 % and
+99 %, the owner gets one Telegram message, where release messages go:
+
+```
+💾 shop/prod data 91% used (1.8 of 2 GiB, inodes 12%); the host disk can grow it to 6 GiB (data.size, huta data ensure)
+```
+
+- Each level is said **once**. It is said again only after use has fallen 5 points below it
+  and then climbed back (85 % fires again after use was under 80 %).
+- Blocks and inodes are separate. Many small files can fill the inodes while plenty of space
+  is left: `inodes 97%` means "too many files", not "too many bytes".
+- "the host disk can grow it to N GiB" is how far the operator could grow `data.size` today,
+  with every other volume full and a reserve kept. "the host disk has no room to grow it" means
+  growing isn't an option: room must come from the data.
+- Without Telegram on the host, the warning is only an event (`data-warn`) on the host,
+  where the operator sees it in `huta log`.
+  Nobody is told, so check `huta status` yourself after a deploy that writes a lot.
+
+The owner may forward this message to you. Start with step 2.
+
+## 2. `huta status`
+
+The `data:` line shows blocks and inodes, with ⚠️ on whichever is at or above the warn level:
+
+```
+data: 1.8 GiB used of 2.0 GiB (91 %) ⚠️, inodes 12 % · warning at 85 %
+backup: local copy 0.6 h ago, last ship ok, off-site 0.6 h ago
+```
+
+Other forms of the line: `data: not mounted` (ask the operator), and `data: no answer in 5 s (a
+backup may have the volume frozen)`. A backup freezes the volume for a moment: try again in a
+minute.
+
+## 3. `huta data du`: what fills it
+
+```
+huta data du <project> <target> [DIR] [--depth N]
+```
+
+The directories under `DIR`, or under the top of the volume, down to `--depth` levels (default
+2). Each row has allocated bytes (what the disk really holds: `st_blocks × 512`), apparent
+bytes (file sizes) and the number of files in its whole subtree, largest first, at most 40 rows.
+
+```
+$ huta data du shop prod
+shop/prod data: 1.8 GiB of 2.0 GiB used (91 %), inodes 12 % · browse dirs
+the volume: 1.8 GiB allocated, 1.7 GiB apparent, 48210 files · depth 2
+
+ allocated    apparent     files  directory
+   1.1 GiB     1.1 GiB      9102  uploads/
+ 904.2 MiB   900.8 MiB      9050  uploads/originals/
+ 410.5 MiB   352.0 MiB     38400  cache/
+ 398.0 MiB   340.1 MiB     38012  cache/thumbs/
+ 220.3 MiB   220.1 MiB         2  db/
+ 180.0 MiB   180.0 MiB        52  uploads/tmp-import/
+  64.0 MiB    63.9 MiB       706  logs/
+
+note: 12 more hard links to files already counted were counted once
+```
+
+How to read it:
+
+- A row counts everything below it, so `uploads/` includes `uploads/originals/`. Don't add the
+  rows up.
+- Allocated well above apparent means many small files, each taking at least one block:
+  `cache/thumbs/` above. Apparent above allocated means sparse files.
+- A file with several hard links is counted once, in the first directory where the walk meets
+  it. The note gives how many extra links there were.
+- `lost+found` (the filesystem's own) is left out. Symlinks are counted as links, never
+  followed. Fifos, sockets and devices are counted, never opened.
+- `--depth` goes to 3 with `browse = "dirs"` and to 4 with `"files"`. To look deeper, give a
+  directory instead: `huta data du shop prod uploads/originals`.
+
+With `browse = "files"`, the answer also lists the 20 largest files:
+
+```
+largest files:
+ allocated    apparent  type  file
+ 220.0 MiB   220.0 MiB     f  db/app.sqlite
+ 140.0 MiB   140.0 MiB     f  uploads/tmp-import/batch-2026-10.zip
+  38.1 MiB    38.1 MiB     f  uploads/tmp-import/batch-2026-09.zip
+```
+
+## 4. `huta data ls`: one directory's files
+
+```
+huta data ls <project> <target> [DIR]
+```
+
+Only where the operator set `browse = "files"`. It lists up to 500 entries of one directory,
+largest first: type, allocated size, last modified (UTC) and name. A directory's row counts only
+its own blocks; `du` gives what is in it.
+
+```
+$ huta data ls shop prod uploads/tmp-import
+shop/prod data: 1.8 GiB of 2.0 GiB used (91 %), inodes 12 % · browse files
+uploads/tmp-import/: 52 entries
+
+type   allocated  modified          name
+   f   140.0 MiB  2026-10-31 23:10  batch-2026-10.zip
+   f    38.1 MiB  2026-09-30 23:05  batch-2026-09.zip
+   d     4.0 KiB  2026-11-02 08:00  extracted/
+   …
+
+types: f file, d directory (its own blocks only; du for its contents), l symlink, p fifo, s socket, c/b device · times UTC
+```
+
+## What the operator allows: `browse`
+
+The registry's `data.browse` says what these commands may show a box:
+
+| `browse` | `du` | `ls` |
+|---|---|---|
+| `"dirs"` (default) | directory names, sizes and file counts, `--depth` up to 3; no file names | refused |
+| `"files"` | the same, `--depth` up to 4, plus the 20 largest files | allowed |
+| `"off"` | refused | refused |
+
+The default leaves out file names because names can be users' data (`uploads/<email>/…`).
+Redaction catches secrets, not personal data. Where directory names are users' too, the
+operator sets `"off"`. If you need file names to act, ask the operator for `"files"` on that
+target, and say why.
+
+## What you get, and what you don't
+
+- The walk runs on the host as **the app's own user**, inside the volume. A child process gives
+  up root before it reads any name, opens the directory you name without following any symlink
+  or leaving the volume (`openat2`), and never opens a file. So you can see no more than the
+  app itself could.
+- Names pass the same gate as logs: secret values, values a box set, and the project's
+  `log_drop` strings are redacted. A name that contains a `log_drop` string shows as
+  `‹name withheld (log_drop)›`. Control, format and bidi characters show as `\u…`
+  (`evil‮gpj.exe`), so a name can't fake a line or reverse the text around it.
+- A walk stops at 200 000 entries or 20 seconds. Then the answer starts with `AT LEAST: …`, and
+  every number is a lower bound. Name a smaller directory to get exact numbers.
+- An answer is at most 64 KiB. Every read is recorded on the host (`data-du`, `data-ls`) with
+  your box, the number of entries and the time taken, never the names. A refused or timed-out
+  read is recorded too, with only its outcome (`refused (busy)`, `refused (timeout)`, …).
+- One data read per target at a time: a second one at the same moment is refused (`try
+  again`).
+- No file contents, ever. A sanitized copy of the data is `huta snapshot`
+  ([Rules](rules.md#data-snapshots)).
+
+## What to do next
+
+1. **Is it the app's own leftovers?** Caches, temp files, old logs, stale imports. Fix the
+   code that leaves them: delete temp files when done, rotate logs, cap the cache. To clear
+   what is there now, add a cleanup to the app or a `[[jobs]]` entry
+   ([Runtime](runtime.md#jobs)) and release it. A job runs in the live image with the data
+   mounted, so it can delete under the data path.
+2. **Can it shrink?** Compress old logs, `VACUUM` an SQLite database, recompress images. That
+   is code too: a job or a step in the app. Most shrinking needs free room first: gzip writes
+   the new file before it removes the old one, and `VACUUM` needs room the size of the database.
+   On a full disk, free room (step 1) or grow the volume (step 3) first.
+3. **Is it real growth?** Tell the owner what `du` showed and ask the operator to raise
+   `data.size` in the registry (never shrink). The next release or `huta data ensure` applies it.
+   The warning says how far the host disk allows.
+4. **A deleted file can keep its room.** A process that still holds a deleted file open keeps
+   its blocks until it ends. If use doesn't drop after a cleanup, the next release (or the
+   operator's `huta restart`) gives the room back.
+5. **The release itself fails on a full disk.** A new release can't free room if it can't pass
+   `/healthz`: make `/healthz` cope with a full disk (read-only checks), or ask the operator to
+   grow the volume first.
+
+## Refusals
+
+| Answer | What to do |
+|---|---|
+| `no project '<p>' for box <box>` | your box isn't granted that project; ask the operator |
+| `<p>/<t> has no data volume (no data in the host registry)` | the target has no data volume: nothing to read |
+| `browse is off for <p>/<t> (the registry's data.browse); ask the operator` | the operator turned `du`/`ls` off for this target; ask for `"dirs"`, and say why |
+| `huta data ls needs browse = "files" for <p>/<t> …` | file names aren't allowed here; use `huta data du`, or ask the operator for `"files"` |
+| `--depth must be 1..3 for <p>/<t> (browse = "dirs")` | use a smaller `--depth`, or name a directory to start lower |
+| `the data volume of <p>/<t> is not mounted; ask the operator …` | tell the owner; the operator runs `huta data ensure` |
+| `a data operation of <p>/<t> is running; try again` | another read (yours or another box's) is running; try again in a few seconds |
+| `the data volume of <p>/<t> did not answer in 25 s (a backup may have it frozen); try again in a minute` | a backup holds the volume for a moment; try again |
+| `<dir>: no such directory` / `not a directory` | check the path with `huta data du` one level up |
+| `<dir>: the directory is or passes through a symlink; refused` | the walk never follows a symlink; name the real directory |
+| `bad dir: …` | the path broke the rules: relative to the data path, no leading `/`, no `.` or `..`, no empty component, at most 1024 bytes |
+| `this host's kernel has no openat2 …` | the host can't confine the walk safely (Linux 5.6 or later needed); tell the operator |
+
+## Planned
+
+From the plan for this feature (not available yet):
+
+- **Cleanable directories** (D2): `cleanable = ["cache/", "tmp/", "logs/"]` under `[state]`
+  in `app.toml`, so `huta data rm` and `huta data prune --older-than 14d` can empty those
+  directories at once, without a tap. `du` would mark them, and the warning would say how much
+  of the use they hold.
+- **Deletes elsewhere** (D3): `huta data rm` outside `cleanable` makes a plan the owner approves
+  with one tap. The files are copied aside first, and the operator can put them back with
+  `huta data undo`.
+- **`[[maint]]`** (D4): the repo's own maintenance command (compress, `VACUUM`) run on the live
+  volume with `huta maint`, with the site stopped, a recovery point pinned, and no network or
+  secrets.
+- A one-off command on the live data (D5) is deferred, and there will never be a shell.
+
+Until these exist, freeing room is code in a release (step 1) or the operator's work.
 
 
 ---
@@ -2275,7 +2499,7 @@ On refusal it prints `refused: <ExceptionType>: <reason>` to stderr and exits 1.
 
 ### `huta status <project> <target>`
 
-`status`, `log`, `jobs`, `logs`, `egress-log`, `traffic`, `crashes`, `diag`, `snapshot` and `submit` work only for projects whose host registry names
+`status`, `log`, `jobs`, `logs`, `egress-log`, `traffic`, `crashes`, `diag`, `data`, `snapshot` and `submit` work only for projects whose host registry names
 this box in `boxes`; anything else answers `no project '<name>' for box <box>` (or `no release
 <id> for box <box>`), exactly as if it didn't exist.
 
@@ -2288,7 +2512,9 @@ containers are doing **now**:
   `oom_kill`, `max`), pids now and peak against the limit with `pids.events max` (forks refused
   at the limit), and cpu in cores over a 1 s sample against the limit;
 - for the live slot: one health request now (`ok`, or what was wrong) and how long it took;
-- with data: the volume's use and size, and the age of the last local copy and off-site ship;
+- with data: the volume's use and size, blocks and inodes, with ⚠️ at or above the registry's
+  `data.warn` (default 85 %), and the age of the last local copy and off-site ship
+  ([A full data volume](data.md));
 - with egress or upstreams: open connections to the egress daemon against its cap of 256.
 
 ```
@@ -2302,7 +2528,7 @@ slot b (live): release 1a2b3c4d sha 0123456789ab · running · started 2026-11-0
   pids 18 now, peak 24, limit 128 · pids.events max 0 (forks refused at the limit)
   cpu 0.02 cores (1 s sample) of 1
   health /healthz now: ok in 11 ms
-data: 49 MiB used of 1946 MiB (3 %)
+data: 49.2 MiB used of 1.9 GiB (3 %), inodes 1 %
 backup: local copy 0.8 h ago, last ship ok, off-site 0.8 h ago
 egress: 0 open connections (cap 256)
 ```
@@ -2398,6 +2624,21 @@ logs. The DSN is the owner's: send it as a secret only when the owner says so.
 Runs a `[[diag]]` of the live release ([Runtime](runtime.md#diagnostics)): no network, no
 secrets, the data's last backup copy read-only. Prints one line with the exit status,
 duration and the copy's age, then the output. Exits 1 when the diagnostic did.
+
+### `huta data du <project> <target> [DIR] [--depth N]` / `huta data ls <project> <target> [DIR]`
+
+What fills the target's data volume, read-only (request op `data`). `du`: the directories under
+`DIR` (default: the top of the volume) to `--depth` levels (default 2; at most 3, or 4 where the
+registry's `data.browse = "files"`), the 40 largest, each with allocated bytes, apparent bytes
+and file count for its whole subtree; hard links counted once. With `browse = "files"` also the
+20 largest files. `ls` (only with `browse = "files"`): up to 500 entries of one directory,
+largest first, with type, allocated size, modification time (UTC) and name. With `browse =
+"off"` both are refused.
+
+The walk runs on the host as the app's user, confined to the volume (no symlink followed, no
+file opened). Names pass the log gate, and control and bidi characters show as `\u…`. A walk
+stops at 200 000 entries or 20 s; the answer then starts with `AT LEAST:` and the client adds a
+note on stderr. [A full data volume](data.md) has example output and what to do next.
 
 ### Services huta doesn't run (`legacy`)
 
@@ -2604,7 +2845,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta egress-log` / `traffic` / `crashes <project> <target> [--since …]` | as on dev |
 | `huta monitor status\|ensure <project> <target>` | monitoring hooks: what is wired up for the target (a Bugsink project and its DSN, a Matomo site, a healthchecks check), and `ensure` makes what is missing. Failures are events, never release outcomes. `status` also shows the last probe |
 | `huta watch <release>` | the release's watch window: state, sources, reasons, how many answers each source gave, and whether unattended releases of the target are blocked. `--ack` (root on the host) acknowledges its `degraded` / `unknown` verdicts and ↩️ presses |
-| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured |
+| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured; and, with or without `[monitoring]`, reads each mounted data volume's blocks and inodes (in a child with a 5 s deadline) and sends the owner one `💾` Telegram message (event `data-warn`) when one crosses the registry's `data.warn` (default 85 %), 95 % or 99 %; a level fires again only after use fell 5 points below it. The state is `<state>/monitor/data.json`, written before the message |
 | `huta secret list\|set\|rm _platform [NAME]` | the host's own tokens (`GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `BUGSINK_TOKEN`, `HEALTHCHECKS_API_KEY`, `MATOMO_TOKEN`); `set` reads the value from stdin; containers never get them |
 | `huta diag <project> <target> <name>` | as on dev; recorded with the operator's name |
 | `huta logs-collect` | store new slot output of every target, then apply the size caps (run every minute by `huta-logs.timer`) |
@@ -2629,6 +2870,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
+| `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host`. Deleting (`rm`, `prune`, `undo`) is *planned* ([A full data volume](data.md#planned)) |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |
@@ -3167,8 +3409,8 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 
 - `huta status <project> <target>`: the target's last 10 releases, then its containers now
   (per slot: release, state, restarts, last exit, OOM kill; memory, pids and cpu against the
-  limits with the kernel's event counters; a health request now; data use, last backup and
-  ship; open egress connections);
+  limits with the kernel's event counters; a health request now; data use (blocks and inodes,
+  ⚠️ at the warn level), last backup and ship; open egress connections);
 - `huta log <release>`: its last 50 events (a slot that failed to start: its exit code, OOM
   kill and restarts as `slot-state`);
 - `huta jobs <project> <target>`: the live release's jobs, next runs and recent outcomes;
@@ -3181,12 +3423,16 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 - `huta crashes <project> <target>`: the target's Bugsink issues with stack traces;
 - `huta diag <project> <target> <name>`: a `[[diag]]` from `app.toml`, run from the live image
   without network or secrets, against the last backup copy, read-only;
+- `huta data du <project> <target> [DIR]`: what fills the data volume, directory sizes and file
+  counts; `huta data ls` lists one directory's files where the operator set `browse = "files"`
+  ([A full data volume](data.md)). Read-only, walked as the app's user;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
   `huta logs` and `huta crashes` with that name;
 - `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
   after the owner approves it ([below](#data-snapshots)).
 
-You never get a shell, Docker access or the data directory. Raw data export exists on the
+You never get a shell, Docker access or the data directory (`du` and `ls` show sizes and
+names, never contents; deleting from a box is *planned*). Raw data export exists on the
 host only: the owner runs `sudo huta data export` and decides what to hand over.
 
 ## Data snapshots
@@ -3441,6 +3687,65 @@ file is needed to redact its logs; ask the operator.
 
 **`status` says `now: not available`**: the host couldn't read the containers' state; the
 release list above it is still right. Ask the operator if it persists.
+
+## A full data volume
+
+What each answer of `huta data du|ls` means ([A full data volume](data.md) has the whole story).
+
+**`ConfigError: myapp/prod has no data volume (no data in the host registry)`**: the target
+has no data volume, so there is nothing to read.
+
+**`ConfigError: browse is off for myapp/prod (the registry's data.browse); ask the operator`**:
+the operator turned `du` and `ls` off for this target, usually because its directory names are
+users' data. Ask for `browse = "dirs"` and say why you need it.
+
+**`ConfigError: huta data ls needs browse = "files" for myapp/prod (it is "dirs": directory sizes only); huta data du shows them`**:
+file names aren't allowed on this target. `huta data du` still shows which directories are
+large. If you need the names to act, ask the operator for `"files"`.
+
+**`ConfigError: --depth must be 1..3 for myapp/prod (browse = "dirs")`**: use a smaller
+`--depth`, or name a directory to start lower (`huta data du myapp prod uploads/originals`).
+The limit is 4 with `"files"`.
+
+**`ConfigError: --depth is for huta data du`**: `ls` lists one directory; leave out `--depth`.
+
+**`ConfigError: the data volume of myapp/prod is not mounted; ask the operator (huta data ensure myapp prod)`**:
+tell the owner. The operator mounts it with `huta data ensure`.
+
+**`ConfigError: a data operation of myapp/prod is running; try again`**: one data read per
+target at a time, and a second one is refused, not queued. Try again in a few seconds.
+
+**`ConfigError: the data volume of myapp/prod did not answer in 25 s (a backup may have it frozen); try again in a minute`**:
+a backup freezes the volume for a moment. Try again; if it persists, tell the owner.
+
+**`ConfigError: uploads/x: no such directory`** (also `not a directory`): the path is relative
+to the data path. Run `huta data du` one level up to see what is there.
+
+**`ConfigError: uploads/x: the directory is or passes through a symlink; refused`** (also
+`the directory leaves the data volume; refused`): the walk never follows a symlink and never
+leaves the volume. Name the real directory.
+
+**`ConfigError: uploads/x: the app's user can't read that directory`**: the walk runs as the
+app's own user, so what the app can't read isn't shown. Fix the permissions in the app.
+
+**`RequestError: bad dir: …`**: the directory broke the path rules: relative to the data path,
+no leading `/`, no `.` or `..`, no empty component (`a//b`), components up to 255 bytes, at
+most 1024 bytes in all. **`depth is for du only, 1..4`**: as it says.
+
+**`ConfigError: this host's kernel has no openat2 (Linux 5.6 or later): huta data can't read the volume safely here; ask the operator`**:
+the host can't confine the walk, so it refuses. Only the operator can fix this (a newer kernel).
+
+**The answer starts with `AT LEAST: the walk stopped after 200 000 entries`** (or `20 s`):
+every number is a lower bound. Name a smaller directory to get exact numbers.
+
+**A name shows as `‹name withheld (log_drop)›` or `‹redacted›`, or has `\u202e` in it**: names
+pass the same gate as logs. A name that holds a `log_drop` string or a secret value is hidden,
+and control and bidi characters are shown escaped so that they can't fake the output.
+
+**The data warning came, but `du` shows less than the warning said.** `du` counts what the
+app's user can read, and hard links once. A deleted file that a process still holds open is
+in neither, but keeps its blocks until that process ends (a release or `huta restart` frees
+them). Inodes fill separately from blocks: `inodes 97%` means too many files.
 
 ## Transport errors
 

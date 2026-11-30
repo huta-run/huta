@@ -13,6 +13,7 @@
 
   huta secret list|set|import|rm|discard <project> [NAME…] [--from .env]   secrets (values never shown)
   huta data status|ensure|import|export <project> <target> [dir | path…]
+  huta data du|ls <project> <target> [DIR] [--depth N]   what fills the data volume
   huta backup <project> <target>               consistent copy + ship (timer runs it too)
   huta job list|run <project> <target> [name]  scheduled jobs of the live release
   huta logs <project> <target> [--since 1h --grep … --slot live --job …]   redacted logs
@@ -1445,6 +1446,13 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
         return _snapshot_request(platform, st, project, t, req, transport, box)
     if op == "env":
         return _env_request(platform, st, project, t, req, transport, box)
+    if op == "data":
+        # Read-only sizes and (browse = "files") names of the volume (docs/PLAN-data-files.md):
+        # walked as the project's user, confined to the volume (datafs.py), names gated.
+        from . import datause as DU
+        res = DU.read(platform, st, project, t, req["action"], req.get("dir", ""),
+                      req.get("depth"), who=f"box {box} ({transport})")
+        return {"ok": True, "text": res["text"], "at_least": res["at_least"]}
     if op in ("egress-log", "traffic", "crashes"):
         from . import observe as O
         if op == "egress-log":
@@ -2081,6 +2089,13 @@ def cmd_monitor(a):
         res = M.tick(platform, registry, st, log=say)
         if res.get("left"):
             say(f"tick out of time: {res['left']} target(s) wait for the next one")
+        # The data warning (docs/PLAN-data-files.md): with or without [monitoring], after the
+        # probes and outside their lock; each volume is read in a child with a deadline.
+        from . import datause as DU
+        try:
+            DU.warn_tick(platform, registry, st, log=say)
+        except Exception as e:  # noqa: BLE001
+            say(f"data warning: {type(e).__name__}")
         return 0
     if not (a.project and a.target):
         raise ConfigError(f"huta monitor {a.action} <project> <target>")
@@ -2171,6 +2186,16 @@ def cmd_data(a):
     t = target_of(project, a.target)
     if not t.data:
         raise ConfigError(f"{project.name}/{t.name} has no data in the host registry")
+    if a.action in ("du", "ls"):
+        # The operator's view: the same walk and gate as a box's, browse doesn't apply.
+        from . import datause as DU
+        if len(a.paths) > 1:
+            raise ConfigError(f"data {a.action} <project> <target> [DIR]")
+        say(DU.read(platform, st, project, t, a.action, a.paths[0] if a.paths else "",
+                    a.depth, who="host", host=True)["text"])
+        return 0
+    if a.depth is not None:
+        raise ConfigError("--depth is for huta data du")
     if a.action == "status":
         u = D.usage(platform, t)
         img, where = R.data_paths(platform, t)
@@ -2201,7 +2226,7 @@ def cmd_data(a):
             if t.data["backup"] != "off":
                 say(f"backup: {D.backup(platform, t, st, say)}")
         else:
-            raise ConfigError("data status|ensure|import|export")
+            raise ConfigError("data status|ensure|import|export|du|ls")
     return 0
 
 
@@ -2469,8 +2494,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("monitor"); s.add_argument("action", choices=["status", "ensure", "tick"])
     s.add_argument("project", nargs="?"); s.add_argument("target", nargs="?")
     s.set_defaults(f=cmd_monitor)
-    s = sub.add_parser("data"); s.add_argument("action", choices=["status", "ensure", "import", "export"])
+    s = sub.add_parser("data")
+    s.add_argument("action", choices=["status", "ensure", "import", "export", "du", "ls"])
     s.add_argument("project"); s.add_argument("target"); s.add_argument("paths", nargs="*")
+    s.add_argument("--depth", type=int, help="du: directory levels to show (default 2, max 4)")
     s.set_defaults(f=cmd_data)
     s = sub.add_parser("backup"); s.add_argument("project"); s.add_argument("target")
     s.set_defaults(f=cmd_backup)

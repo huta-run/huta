@@ -11,6 +11,9 @@
   huta egress-log|traffic <project> <target> [--since 1h] [--until …]
   huta crashes <project> <target> [--since 1d]
   huta diag   <project> <target> <name>
+  huta data du <project> <target> [DIR] [--depth N]   what fills the data volume (sizes,
+  huta data ls <project> <target> [DIR]        file counts); ls: one directory's files, where
+                                               the operator allows names
   huta secret set <project> <NAME>              send a secret's value from stdin (or
   huta secret import <project> NAME… --from .env   from an env file); the host stages it and
                                                it goes live with the next approved release
@@ -500,6 +503,20 @@ def cmd_diag(a) -> int:
     return rc if rc or ans.get("exit") in (0, None) else 1
 
 
+def cmd_data(a) -> int:
+    fields = {"action": a.action}
+    if a.dir is not None:
+        fields["dir"] = a.dir
+    if a.depth is not None:
+        fields["depth"] = a.depth
+    ans = _send(_req("data", project=a.project, target=a.target, **fields), True)
+    rc = _show(ans)
+    if ans.get("ok") and ans.get("at_least"):
+        print("(at least: the host stopped the walk at its budget; narrow it with DIR)",
+              file=sys.stderr)
+    return rc
+
+
 def cmd_logs(a) -> int:
     fields = {k: getattr(a, k) for k in LOG_OPTS if getattr(a, k) is not None}
     ans = _send(_req("logs", project=a.project, target=a.target, **fields), True)
@@ -947,6 +964,7 @@ this box: {where}
   huta logs <project> <target>  container logs, redacted (--since 1h --grep … --slot live)
   huta egress-log|traffic|crashes <project> <target>   refusals, edge summary, crash reports
   huta diag <project> <target> <name>   a [[diag]] of the live release (no network, no secrets)
+  huta data du <project> <target> [DIR]   what fills the data volume (ls DIR: its files)
   huta secret set <project> <NAME>   send a secret's value (stdin); live after an approved release
   huta snapshot request <project> <target> <name>   a sanitized data copy, after the owner's OK
                                 (then: huta snapshot status|get|rm <project> <target> <id>)
@@ -991,6 +1009,13 @@ def main(argv=None) -> int:
     s = sub.add_parser("diag", help="run a diagnostic the live release's app.toml declares")
     s.add_argument("project"); s.add_argument("target"); s.add_argument("name")
     s.set_defaults(f=cmd_diag)
+    s = sub.add_parser("data", help="what fills the target's data volume: du (sizes, file "
+                                    "counts), ls (one directory, where the host allows names)")
+    s.add_argument("action", choices=["du", "ls"]); s.add_argument("project"); s.add_argument("target")
+    s.add_argument("dir", nargs="?", help="a directory relative to the data path (default: the top)")
+    s.add_argument("--depth", type=int, help="du: directory levels (default 2; max 3, or 4 "
+                                             "where names are allowed)")
+    s.set_defaults(f=cmd_data)
     s = sub.add_parser("secret", help="send a secret's value (stdin or --from); the owner approves it with a release")
     s.add_argument("action", choices=["set", "import"]); s.add_argument("project")
     s.add_argument("names", nargs="+"); s.add_argument("--from", dest="file")

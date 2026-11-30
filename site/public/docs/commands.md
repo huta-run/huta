@@ -144,7 +144,7 @@ On refusal it prints `refused: <ExceptionType>: <reason>` to stderr and exits 1.
 
 ### `huta status <project> <target>`
 
-`status`, `log`, `jobs`, `logs`, `egress-log`, `traffic`, `crashes`, `diag`, `snapshot` and `submit` work only for projects whose host registry names
+`status`, `log`, `jobs`, `logs`, `egress-log`, `traffic`, `crashes`, `diag`, `data`, `snapshot` and `submit` work only for projects whose host registry names
 this box in `boxes`; anything else answers `no project '<name>' for box <box>` (or `no release
 <id> for box <box>`), exactly as if it didn't exist.
 
@@ -157,7 +157,9 @@ containers are doing **now**:
   `oom_kill`, `max`), pids now and peak against the limit with `pids.events max` (forks refused
   at the limit), and cpu in cores over a 1 s sample against the limit;
 - for the live slot: one health request now (`ok`, or what was wrong) and how long it took;
-- with data: the volume's use and size, and the age of the last local copy and off-site ship;
+- with data: the volume's use and size, blocks and inodes, with ⚠️ at or above the registry's
+  `data.warn` (default 85 %), and the age of the last local copy and off-site ship
+  ([A full data volume](data.md));
 - with egress or upstreams: open connections to the egress daemon against its cap of 256.
 
 ```
@@ -171,7 +173,7 @@ slot b (live): release 1a2b3c4d sha 0123456789ab · running · started 2026-11-0
   pids 18 now, peak 24, limit 128 · pids.events max 0 (forks refused at the limit)
   cpu 0.02 cores (1 s sample) of 1
   health /healthz now: ok in 11 ms
-data: 49 MiB used of 1946 MiB (3 %)
+data: 49.2 MiB used of 1.9 GiB (3 %), inodes 1 %
 backup: local copy 0.8 h ago, last ship ok, off-site 0.8 h ago
 egress: 0 open connections (cap 256)
 ```
@@ -267,6 +269,21 @@ logs. The DSN is the owner's: send it as a secret only when the owner says so.
 Runs a `[[diag]]` of the live release ([Runtime](runtime.md#diagnostics)): no network, no
 secrets, the data's last backup copy read-only. Prints one line with the exit status,
 duration and the copy's age, then the output. Exits 1 when the diagnostic did.
+
+### `huta data du <project> <target> [DIR] [--depth N]` / `huta data ls <project> <target> [DIR]`
+
+What fills the target's data volume, read-only (request op `data`). `du`: the directories under
+`DIR` (default: the top of the volume) to `--depth` levels (default 2; at most 3, or 4 where the
+registry's `data.browse = "files"`), the 40 largest, each with allocated bytes, apparent bytes
+and file count for its whole subtree; hard links counted once. With `browse = "files"` also the
+20 largest files. `ls` (only with `browse = "files"`): up to 500 entries of one directory,
+largest first, with type, allocated size, modification time (UTC) and name. With `browse =
+"off"` both are refused.
+
+The walk runs on the host as the app's user, confined to the volume (no symlink followed, no
+file opened). Names pass the log gate, and control and bidi characters show as `\u…`. A walk
+stops at 200 000 entries or 20 s; the answer then starts with `AT LEAST:` and the client adds a
+note on stderr. [A full data volume](data.md) has example output and what to do next.
 
 ### Services huta doesn't run (`legacy`)
 
@@ -473,7 +490,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta egress-log` / `traffic` / `crashes <project> <target> [--since …]` | as on dev |
 | `huta monitor status\|ensure <project> <target>` | monitoring hooks: what is wired up for the target (a Bugsink project and its DSN, a Matomo site, a healthchecks check), and `ensure` makes what is missing. Failures are events, never release outcomes. `status` also shows the last probe |
 | `huta watch <release>` | the release's watch window: state, sources, reasons, how many answers each source gave, and whether unattended releases of the target are blocked. `--ack` (root on the host) acknowledges its `degraded` / `unknown` verdicts and ↩️ presses |
-| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured |
+| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured; and, with or without `[monitoring]`, reads each mounted data volume's blocks and inodes (in a child with a 5 s deadline) and sends the owner one `💾` Telegram message (event `data-warn`) when one crosses the registry's `data.warn` (default 85 %), 95 % or 99 %; a level fires again only after use fell 5 points below it. The state is `<state>/monitor/data.json`, written before the message |
 | `huta secret list\|set\|rm _platform [NAME]` | the host's own tokens (`GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `BUGSINK_TOKEN`, `HEALTHCHECKS_API_KEY`, `MATOMO_TOKEN`); `set` reads the value from stdin; containers never get them |
 | `huta diag <project> <target> <name>` | as on dev; recorded with the operator's name |
 | `huta logs-collect` | store new slot output of every target, then apply the size caps (run every minute by `huta-logs.timer`) |
@@ -498,6 +515,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
+| `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host`. Deleting (`rm`, `prune`, `undo`) is *planned* ([A full data volume](data.md#planned)) |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |

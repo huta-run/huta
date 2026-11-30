@@ -178,7 +178,8 @@ does not exist yet.
 - [x] Approval with `huta approve` on the host (the fallback); a Telegram history message per
   release, edited as it moves
 - [x] Read-only debug access for agents: `huta status`, `log`, `jobs`, `logs`, `egress-log`,
-  `traffic`, `crashes`, `diag`
+  `traffic`, `crashes`, `diag`, `data du|ls`
+- [x] A warning to the owner when a data volume fills (85, 95, 99 % of blocks or inodes)
 - [x] Caddy as the edge with generated vhosts, Cloudflare Origin CA certificates, per-host SSL
   rules
 - [x] Crash recovery with `huta reconcile`; rollback as an approved plan
