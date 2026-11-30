@@ -1097,6 +1097,8 @@ class MaintUndoCrash(MaintCrash):
         self.assertLess(steps.index("stopped marker written") + 1, stopping)
         self.assertTrue(steps[steps.index("data restored from pin") - 1].startswith("phase"))
         restored = steps.index("data restored from pin") + 1
+        # The phase step after the restore: from there on reconcile must start the site.
+        complete = next(i for i, x in enumerate(steps, 1) if i > restored and x.startswith("phase"))
         for k, step in shard(steps):
             where = f"undo: crash after step {k} ({step})"
             with self.subTest(step=where):
@@ -1114,6 +1116,9 @@ class MaintUndoCrash(MaintCrash):
                         # (nothing restored) or after the restore was complete.
                         self.assertTrue(k < restored - 1 or k >= restored, f"{where}: serves a "
                                         "volume the undo may have half restored")
+                    if k >= complete:
+                        self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: the undo "
+                                         "was complete but the site stays stopped")
                     self.undo(f, pid)                       # run again: always allowed
                     self.assertNotIn("maint:compact", f.writes(), f"{where}: undo again")
                     self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: after undo")

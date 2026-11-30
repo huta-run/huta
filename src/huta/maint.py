@@ -874,6 +874,14 @@ def settle(platform: Platform, st, project: Project, t: Target, phase: dict, log
     step = phase.get("step")
     if phase.get("op") == "maint-undo":
         marker = RC.stopped_marker(platform, t)
+        if step == "restored":
+            # The restore was complete; only the restart was left.
+            if marker.exists() and marker.read_text() == f"stopped for maint undo {pid}\n":
+                marker.unlink()
+            RC._phase_clear(platform, t)
+            log(f"reconcile: the undo of maint run {pid} was complete; the site starts again "
+                "unless stopped")
+            return
         if step != "restoring" and marker.exists() \
                 and marker.read_text() == f"stopped for maint undo {pid}\n":
             # Nothing was restored yet: the volume is as it was, so the site may start again.
@@ -1012,11 +1020,14 @@ def _undo_locked(platform, st, project, t, pid, pt, log) -> int:
         raise ConfigError(f"the undo of maint run {pid} failed: {why}; run huta data undo "
                           f"{pid} again (until then the target stays stopped if the restore "
                           "had begun)") from None
+    # Recorded before the marker goes: a crash from here on leaves a complete volume, and
+    # settle starts the site rather than keeping it stopped with no phase to say why.
+    _phase(platform, t, pid, "restored", op="maint-undo")
     st.event("maint-undo", f"{pid}: end: the volume is back to the copy pinned before the maint",
              pid, project.name, t.name)
-    RC._phase_clear(platform, t)
     if not by_operator and not operator_stopped(platform, t):
         marker.unlink(missing_ok=True)
+    RC._phase_clear(platform, t)
     RC.reconcile(platform, st, project, t, log)         # the routed slot starts, unless stopped
     log(f"{project.name}/{t.name}: the data is back as it was before maint run {pid}"
         + ("; the target stays stopped (huta stop; huta start starts it)" if by_operator

@@ -715,11 +715,13 @@ data rm|prune` without a tap (D2); deletes elsewhere as an approved plan with an
   `maint-undo` step `stopping`; the stopped marker `stopped for maint undo <id>` written (unless
   the operator's own marker is there); every container stopped; step `restoring`;
   `data.restore_pin(checksum=True)` (rsync `--delete --checksum` of the pin onto the volume
-  after its fingerprint is checked, so content decides, not size and mtime); event end; the phase cleared; the undo's (or the run's needs-human) marker
-  removed unless it is the operator's; `reconcile` starts the routed slot (not when the operator
-  had stopped the target). Settling an interrupted undo: at `restoring` the
-  marker stays (a half-restored volume never serves; run the undo again); before it, the
-  marker is removed (nothing was restored). Idempotent.
+  after its fingerprint is checked, so content decides, not size and mtime); step `restored`;
+  event end; the undo's (or the run's needs-human) marker removed unless it is the operator's;
+  the phase cleared; `reconcile` starts the routed slot (not when the operator had stopped the
+  target). Settling an interrupted undo: at `restoring` the marker stays (a half-restored volume
+  never serves; run the undo again); at `restored` the undo's marker is removed and the site
+  starts (the volume is complete); before `restoring`, the marker is removed (nothing was
+  restored). Idempotent.
 - **Sweep** (`maint.sweep`, the monitor tick after `dataop.sweep`): an approved run older than
   10 minutes whose run lock is free and that has no phase is failed; `output.txt` goes 24 h
   after the outcome; the pin (`data.drop_pin`), its row (`dropped`) and `<state>/maint/<id>/`
