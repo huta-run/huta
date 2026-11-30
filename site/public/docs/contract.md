@@ -114,7 +114,7 @@ timeout = "10m"
 | `order` | array of strings | required; every component exactly once, no duplicates |
 | `images` | table of tables | required; 1..8 `[images.<name>]` |
 | `components` | table of tables | required; 1..8 components, exactly one of them the public HTTP one (below) |
-| `state` | table | optional; `kind` (`"none"` default, or `"data"`), and with data `schema` and `runs_on` (below) |
+| `state` | table | optional; `kind` (`"none"` default, or `"data"`), and with data `schema`, `runs_on` and `cleanable` (below) |
 | `migrate` | table | optional; a migration this release runs before its code starts (below) |
 | `external` | table of tables | optional; files to publish to Cloudflare Pages or Workers after the switch (below) |
 | `build` | table | optional; only `test` (accepted; `huta pack` does not run it yet) |
@@ -230,6 +230,30 @@ The host records the schema the data is at. At plan time: the same schema runs a
 higher one needs `[migrate]`; a lower one is refused (going back is a restore, never a migration
 down); a target whose data has a schema refuses a release that declares none. The first release
 that declares a schema without `[migrate]` just starts the record.
+
+With data, `cleanable` names the directories that hold only disposable things (caches, temp
+files, old logs). A dev box may empty them on the live volume at any time, without a tap, with
+`huta data rm` and `huta data prune` ([A full data volume](data.md#5-cleanable-directories)):
+
+```toml
+[state]
+kind = "data"
+cleanable = ["cache/", "tmp/", "logs/"]
+```
+
+- Up to 20 directories, each relative to the data path and ending in `/`. Each part is 1 to 64
+  of `A-Z a-z 0-9 . _ -`; no `.`, `..`, empty part or leading `/`. `lost+found/` is refused.
+- Each one at most once, and none inside another: `["cache/", "cache/thumbs/"]` is refused
+  (keep `cache/`). Matching is by whole parts, so `cache/` never covers `cache-old/`.
+- A directory that doesn't exist on the volume is no error.
+- Only with `kind = "data"`. An empty list is the same as none.
+- The plan lists a change against the live release as `🧹 cleanable: +cache/ −old/` (with "a box
+  may empty these directories of the live volume at any time, without a tap" when one is
+  added). Such a release is never code-only, so it always waits for the owner's tap.
+- What a box may remove follows the **live** release: a directory you add becomes cleanable
+  when that release is live, and one you drop stops being cleanable then.
+- Your app must cope with these directories, or anything in them, vanishing at any moment
+  ([Runtime](runtime.md#cleanable-directories)). Never put the only copy of anything there.
 
 ### `[migrate]`
 
@@ -515,7 +539,7 @@ secrets = ["API_TOKEN"]          # names; values set with `huta secret set` on t
 job_secrets = { watch = ["CHAT_TOKEN"] }   # secrets only that job gets, never the web container
 egress = ["api.example.com:443", "*.cdn.example.net:443"]   # or "none" (default)
 upstreams = ["vpn-exit"]         # named host services from huta.toml [upstreams.*]
-data = { size = "2g", backup = "hourly", concurrent = false }   # + browse = "dirs", warn = 85
+data = { size = "2g", backup = "hourly", concurrent = false }   # + browse = "dirs", warn = 85, maint = true
 access_log = true                # false: no access log for this site
 logs = { days = 7, max = "200m", boxes = true, jobs = false }   # huta logs (these are the defaults)
 crashes = 11                     # its Bugsink project id, for huta crashes (needs [crashes] in huta.toml)
@@ -551,7 +575,7 @@ see each other: the box is the unit huta can tell apart.
 | `job_secrets` | table | `{}` | job name → secret names given **only** to that job's runs (not to the web container); names as for `secrets`, not also in `env` or `secrets` |
 | `egress` | `"none"` or array | `"none"` | entries `host:port`, `*.suffix:port`, `*:port` or a literal `ip:port` (`[v6]:port`) |
 | `upstreams` | array | `[]` | names defined in `huta.toml` `[upstreams.<name>]` |
-| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99) ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
+| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99), `maint` whether a box may `huta data rm|prune` in the live release's `cleanable` directories (default `true`; `false` refuses with "maint is off") ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
 | `access_log` | bool | `true` | |
 | `crashes` | int | | the target's Bugsink project id (`huta crashes`); with `monitor.errors` huta uses this project instead of making one |
 | `monitor` | table | | `{ uptime, jobs, errors, analytics }` booleans: what huta wires the target into (needs `[monitoring]` in `huta.toml`; `errors` needs `[monitoring.bugsink]`, `jobs` `[monitoring.healthchecks]`; `jobs` is *planned*). With `errors`, a release that gets `SENTRY_DSN` may also reach the Bugsink host on 443 |

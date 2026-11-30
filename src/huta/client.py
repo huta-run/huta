@@ -14,6 +14,9 @@
   huta data du <project> <target> [DIR] [--depth N]   what fills the data volume (sizes,
   huta data ls <project> <target> [DIR]        file counts); ls: one directory's files, where
                                                the operator allows names
+  huta data rm <project> <target> PATH… [--dry-run]   free room in the live release's
+  huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]
+                                               cleanable directories, without a tap
   huta secret set <project> <NAME>              send a secret's value from stdin (or
   huta secret import <project> NAME… --from .env   from an env file); the host stages it and
                                                it goes live with the next approved release
@@ -505,14 +508,41 @@ def cmd_diag(a) -> int:
 
 def cmd_data(a) -> int:
     fields = {"action": a.action}
-    if a.dir is not None:
-        fields["dir"] = a.dir
-    if a.depth is not None:
-        fields["depth"] = a.depth
+    if a.action in ("du", "ls"):
+        if len(a.paths) > 1:
+            raise ClientError(f"huta data {a.action} <project> <target> [DIR]")
+        if a.older_than or a.name or a.dry_run:
+            raise ClientError("--older-than, --name and --dry-run are for huta data rm|prune")
+        if a.paths:
+            fields["dir"] = a.paths[0]
+        if a.depth is not None:
+            fields["depth"] = a.depth
+    else:
+        if a.depth is not None:
+            raise ClientError("--depth is for huta data du")
+        if a.action == "rm":
+            if not a.paths:
+                raise ClientError("huta data rm <project> <target> PATH… [--dry-run]")
+            if a.older_than or a.name:
+                raise ClientError("--older-than and --name are for huta data prune")
+            fields["paths"] = a.paths
+        else:
+            if len(a.paths) != 1 or not a.older_than:
+                raise ClientError("huta data prune <project> <target> DIR --older-than 14d "
+                                  "[--name GLOB] [--dry-run]")
+            fields["dir"] = a.paths[0]
+            fields["older_than"] = a.older_than
+            if a.name:
+                fields["glob"] = a.name
+        if a.dry_run:
+            fields["dry_run"] = True
     ans = _send(_req("data", project=a.project, target=a.target, **fields), True)
     rc = _show(ans)
     if ans.get("ok") and ans.get("at_least"):
         print("(at least: the host stopped the walk at its budget; narrow it with DIR)",
+              file=sys.stderr)
+    if ans.get("ok") and ans.get("cut"):
+        print("(stopped at the host's budget: run the same command again to go on)",
               file=sys.stderr)
     return rc
 
@@ -965,6 +995,7 @@ this box: {where}
   huta egress-log|traffic|crashes <project> <target>   refusals, edge summary, crash reports
   huta diag <project> <target> <name>   a [[diag]] of the live release (no network, no secrets)
   huta data du <project> <target> [DIR]   what fills the data volume (ls DIR: its files)
+  huta data rm|prune <project> <target> …   free room in cleanable dirs (--dry-run first)
   huta secret set <project> <NAME>   send a secret's value (stdin); live after an approved release
   huta snapshot request <project> <target> <name>   a sanitized data copy, after the owner's OK
                                 (then: huta snapshot status|get|rm <project> <target> <id>)
@@ -1009,12 +1040,20 @@ def main(argv=None) -> int:
     s = sub.add_parser("diag", help="run a diagnostic the live release's app.toml declares")
     s.add_argument("project"); s.add_argument("target"); s.add_argument("name")
     s.set_defaults(f=cmd_diag)
-    s = sub.add_parser("data", help="what fills the target's data volume: du (sizes, file "
-                                    "counts), ls (one directory, where the host allows names)")
-    s.add_argument("action", choices=["du", "ls"]); s.add_argument("project"); s.add_argument("target")
-    s.add_argument("dir", nargs="?", help="a directory relative to the data path (default: the top)")
+    s = sub.add_parser("data", help="the target's data volume: du (sizes, file counts), ls (one "
+                                    "directory, where the host allows names), rm and prune "
+                                    "(in the live release's cleanable directories)")
+    s.add_argument("action", choices=["du", "ls", "rm", "prune"]); s.add_argument("project")
+    s.add_argument("target")
+    s.add_argument("paths", nargs="*", help="du/ls/prune: a directory relative to the data path "
+                                            "(du/ls default: the top); rm: the paths to remove")
     s.add_argument("--depth", type=int, help="du: directory levels (default 2; max 3, or 4 "
                                              "where names are allowed)")
+    s.add_argument("--older-than", dest="older_than",
+                   help="prune: remove files and symlinks older than this (36h, 14d)")
+    s.add_argument("--name", help="prune: only names matching this pattern ('*.log')")
+    s.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="rm/prune: say what would go, remove nothing")
     s.set_defaults(f=cmd_data)
     s = sub.add_parser("secret", help="send a secret's value (stdin or --from); the owner approves it with a release")
     s.add_argument("action", choices=["set", "import"]); s.add_argument("project")

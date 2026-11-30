@@ -283,7 +283,33 @@ largest first, with type, allocated size, modification time (UTC) and name. With
 The walk runs on the host as the app's user, confined to the volume (no symlink followed, no
 file opened). Names pass the log gate, and control and bidi characters show as `\u…`. A walk
 stops at 200 000 entries or 20 s; the answer then starts with `AT LEAST:` and the client adds a
-note on stderr. [A full data volume](data.md) has example output and what to do next.
+note on stderr. Directories in the live release's `cleanable` list are marked `[cleanable]`,
+and a line sums what they hold. [A full data volume](data.md) has example output and what to
+do next.
+
+### `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]`
+
+Frees room on the live data volume, at once and without a tap, but only inside the
+`[state] cleanable` directories of the **live** release (request op `data`, actions `rm` and
+`prune`). `rm`: up to 100 paths; a cleanable directory itself is emptied and kept, any other
+directory is removed with its content, anything else is removed as itself (a symlink is never
+followed). `prune`: below `DIR`, the regular files and symlinks older than `--older-than`
+(mtime; `90m`, `36h`, `14d`; 1h..3650d), only names matching `--name` when given (shell-style,
+case-sensitive, at most 64 characters, no `/`), then the directories left empty; `DIR` stays.
+`--dry-run` counts and removes nothing: use it first.
+
+The answer: files and directories removed, bytes unlinked (allocated), free space before and
+after, paths that weren't there, errors by kind, and notes (hard links; files still held open
+by a running process, whose room comes back only at a restart). A run is refused whole when
+one path lies outside every cleanable directory, without `data.maint` in the registry, while a
+release, backup or job of the target runs (`busy: …; try again`), or while another data
+command of the target runs, or for a path starting with `lost+found`. The same path twice, or
+one inside another, counts once. One call stops at 500 000 removals or 20 s and says so (`run
+it again to go on`; the client adds a line on stderr); running the same command again goes on.
+The owner gets a `🧹` Telegram notice for a run that unlinked something, with the bytes
+unlinked and the free-space change (at most one per target per 10 minutes, the rest summed),
+and one when the host had to kill a run (`interrupted (timeout), totals unknown`). Exits 1 on a refusal. [A full data volume](data.md#5-cleanable-directories)
+has the rules and example output.
 
 ### Services huta doesn't run (`legacy`)
 
@@ -490,7 +516,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta egress-log` / `traffic` / `crashes <project> <target> [--since …]` | as on dev |
 | `huta monitor status\|ensure <project> <target>` | monitoring hooks: what is wired up for the target (a Bugsink project and its DSN, a Matomo site, a healthchecks check), and `ensure` makes what is missing. Failures are events, never release outcomes. `status` also shows the last probe |
 | `huta watch <release>` | the release's watch window: state, sources, reasons, how many answers each source gave, and whether unattended releases of the target are blocked. `--ack` (root on the host) acknowledges its `degraded` / `unknown` verdicts and ↩️ presses |
-| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured; and, with or without `[monitoring]`, reads each mounted data volume's blocks and inodes (in a child with a 5 s deadline) and sends the owner one `💾` Telegram message (event `data-warn`) when one crosses the registry's `data.warn` (default 85 %), 95 % or 99 %; a level fires again only after use fell 5 points below it. The state is `<state>/monitor/data.json`, written before the message |
+| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured; and, with or without `[monitoring]`, reads each mounted data volume's blocks and inodes (in a child with a 5 s deadline) and sends the owner one `💾` Telegram message (event `data-warn`) when one crosses the registry's `data.warn` (default 85 %), 95 % or 99 %; a level fires again only after use fell 5 points below it. The state is `<state>/monitor/data.json`, written before the message. It also sends the `🧹` sums of box `huta data rm|prune` runs whose 10-minute window is over (`<state>/monitor/data-clean.json`) |
 | `huta secret list\|set\|rm _platform [NAME]` | the host's own tokens (`GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `BUGSINK_TOKEN`, `HEALTHCHECKS_API_KEY`, `MATOMO_TOKEN`); `set` reads the value from stdin; containers never get them |
 | `huta diag <project> <target> <name>` | as on dev; recorded with the operator's name |
 | `huta logs-collect` | store new slot output of every target, then apply the size caps (run every minute by `huta-logs.timer`) |
@@ -515,7 +541,8 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
-| `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host`. Deleting (`rm`, `prune`, `undo`) is *planned* ([A full data volume](data.md#planned)) |
+| `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host` |
+| `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]` | the operator's delete: like a box's, but anywhere in the volume (no `cleanable` needed, no `data.maint`), still as the app's user, confined to the volume, never following a symlink, under the target and data locks. A cleanable directory named itself is emptied and kept; `prune ''` works on the whole volume (`lost+found` skipped; a path starting with `lost+found` is refused). A call may take 120 s (a box's: 20 s). Recorded as `data-rm` / `data-prune` with `host`; no `🧹` notice. No undo: `--dry-run` first. Deletes from a box outside `cleanable` (a plan with an undo, `huta data undo`) are *planned* ([A full data volume](data.md#planned)) |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |

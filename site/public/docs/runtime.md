@@ -149,6 +149,28 @@ components that name it and in every job that runs in one of them.
   [A full data volume](data.md) says what to do, step by step.
 - Nothing else is writable except `/tmp` (tmpfs, lost on restart).
 
+### Cleanable directories
+
+`[state] cleanable = ["cache/", "tmp/", "logs/"]` ([Contract](contract.md#state)) tells the
+host that these directories of the data volume hold nothing that matters. A dev box may then
+empty them on the **live** volume, while your app runs, with no tap and no backup copy first
+(`huta data rm`, `huta data prune`; [A full data volume](data.md#5-cleanable-directories)).
+So write the app for that:
+
+- Anything in them, or a whole subdirectory, can vanish at any moment, between two of your
+  system calls. A cache miss must rebuild, not fail; a temp file you are still writing may lose
+  its name (your open file keeps working, but you can't reopen it by name).
+- The directory you declared stays (`rm cache/` empties it). Directories inside it may be
+  removed, so create them again before you write (`mkdir -p` / `os.makedirs(…, exist_ok=True)`).
+- Never keep the only copy of anything there: users' uploads, a database, a queue, state a
+  restart needs.
+- A file your process still has open keeps its room until you close it. Close temp files and
+  rotate logs by reopening them, or the room comes back only at the next restart.
+- `/healthz` must not depend on anything in them.
+- Don't build a directory in a cleanable directory and then move it out (into `uploads/`):
+  a cleanup running at that moment may already be inside it. Build it outside, or move single
+  files (a file is removed by its name, so once moved it is safe).
+
 ### Postgres
 
 With `state.kind = "postgres"` (and `postgres = { … }` granted in the registry), every component

@@ -262,6 +262,7 @@
           <li>From a dev box on the same server (pull), or from any enrolled machine (push)</li>
           <li>One-tap Deploy and Reject in Telegram, owner only; <code>huta approve</code> on the server always works</li>
           <li>Read-only debugging for agents: <code>status</code>, <code>log</code>, <code>jobs</code>, <code>logs</code>, <code>egress-log</code>, <code>traffic</code>, <code>crashes</code>, <code>diag</code>, <code>data du|ls</code></li>
+          <li>Freeing room from a box in the directories <code>app.toml</code> declares cleanable: <code>huta data rm|prune</code>, no tap, the owner told</li>
           <li>Caddy as the edge with generated vhosts, Cloudflare Origin CA certificates</li>
           <li>Crash recovery with <code>huta reconcile</code>; rollback as an approved plan</li>
           <li>Several containers per target: a slot is the whole set, workers hand over after the switch</li>

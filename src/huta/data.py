@@ -199,6 +199,12 @@ def browse(t: Target) -> str:
     return (t.data or {}).get("browse", BROWSE_DEFAULT)
 
 
+def maint(t: Target) -> bool:
+    """Whether boxes may rm/prune in the live release's cleanable directories (registry
+    data.maint, default true; D4 adds [[maint]] runs to it)."""
+    return bool((t.data or {}).get("maint", True))
+
+
 def warn_at(t: Target) -> int:
     """The percent of blocks or inodes that sends the data warning (registry data.warn)."""
     return int((t.data or {}).get("warn", WARN_DEFAULT))

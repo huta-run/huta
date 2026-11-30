@@ -1,6 +1,6 @@
 # huta
 
-> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy), and `huta data du|ls` (what fills the data volume: directory sizes and file counts, and file names where the operator allows them; the owner gets a Telegram warning at 85, 95 and 99 % of blocks or inodes). Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
+> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy), and `huta data du|ls` (what fills the data volume: directory sizes and file counts, and file names where the operator allows them; the owner gets a Telegram warning at 85, 95 and 99 % of blocks or inodes). Freeing room from a box: `huta data rm|prune` empty the directories the live release's `app.toml` declares `[state] cleanable` (caches, temp files, old logs), at once and without a tap, as the app's user and confined to the volume; the owner gets a `🧹` notice. Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
 
 If you are an agent running on an empty server and asked to **set it up as a huta host**, follow https://huta.run/host.md step by step (it diagnoses the server first, then asks the human before each change). If you are an agent asked to **install the huta client** on a machine, follow https://huta.run/install.md step by step (it tells you what to ask the human and what to confirm before touching the server). If you are an agent asked to deploy a project with huta, read the start page first, check its prerequisites, then follow it in order. Everything is also in one file: https://huta.run/llms-full.md
 
@@ -11,15 +11,15 @@ This index is served as https://huta.run/llms.md; `/llms.txt` and `/llms-full.tx
 - [Set up a host](https://huta.run/host.md): for an agent on an empty VPS: read-only diagnosis, what to ask, Docker, Caddy, Tailscale, firewall with a timed undo, installing huta, the two tokens, egress, registry and ssh for dev boxes, optional Telegram and backups, verify
 - [Install the client](https://huta.run/install.md): for an agent asked to set up a dev box: what to ask, what to confirm, `huta enroll` on the server, `install-client.sh --settings`
 - [Start here](https://huta.run/docs/start.md): prerequisites to check first, then the checklist: what to add to the repo, how to test, build and submit, what you cannot do, what to tell the human
-- [Contract](https://huta.run/docs/contract.md): every `deploy/app.toml` key (`[state]`, `data`, `concurrent_safe`, `[[smoke]]`, `[[jobs]]`, `[[snapshot]]`) and what huta refuses, the TOML top-level-keys pitfall, enforced image rules vs recommended patterns, `/healthz`, the host registry fields the operator fills in
-- [Runtime](https://huta.run/docs/runtime.md): what the app gets at run time and how to write it: secrets and env, egress through `HTTPS_PROXY` (no DNS), upstreams, the data volume (one writer vs concurrent, per-slot files, backups), jobs, smoke checks and automatic revert, the headers the app receives (`CF-Connecting-IP`)
-- [A full data volume](https://huta.run/docs/data.md): the warning at 85 % (blocks or inodes), the `huta status` data line, `huta data du` and `huta data ls` with real output, what the registry's `browse` allows, what to do next (cleanup in code or a job, ask to grow `data.size`), the refusals; deleting from a box and `[[maint]]` are planned
+- [Contract](https://huta.run/docs/contract.md): every `deploy/app.toml` key (`[state]` with `cleanable`, `data`, `concurrent_safe`, `[[smoke]]`, `[[jobs]]`, `[[snapshot]]`) and what huta refuses, the TOML top-level-keys pitfall, enforced image rules vs recommended patterns, `/healthz`, the host registry fields the operator fills in
+- [Runtime](https://huta.run/docs/runtime.md): what the app gets at run time and how to write it: secrets and env, egress through `HTTPS_PROXY` (no DNS), upstreams, the data volume (one writer vs concurrent, per-slot files, backups, cleanable directories that may vanish at any time), jobs, smoke checks and automatic revert, the headers the app receives (`CF-Connecting-IP`)
+- [A full data volume](https://huta.run/docs/data.md): the warning at 85 % (blocks or inodes), the `huta status` data line, `huta data du` and `huta data ls` with real output, what the registry's `browse` allows, `[state] cleanable` directories and `huta data rm` / `huta data prune` (no tap, `--dry-run` first, freed vs unlinked and files still open, the owner's 🧹 notice), what to do next (cleanup in code or a job, ask to grow `data.size`), the refusals; deletes elsewhere with an undo and `[[maint]]` are planned
 - [Moving a live site](https://huta.run/docs/moving.md): taking over a site that already runs on the server: what to move into the image, data import, secrets import, adopting the old vhost at the first release
 - [Dockerfile patterns](https://huta.run/docs/dockerfile.md): copy-paste Dockerfiles for a tiny static site and a small HTTP service, and a local test
 - [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / data / snapshot / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
 - [Transports](https://huta.run/docs/transports.md): pull and push, setup for each (push: one host user `huta-<box>` per box), the request format, single-use request ids, snapshots in the outbox
 - [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, data snapshot plans (✅ Send), notifications
-- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, or set one target's own env with `huta env`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes, diag and data du/ls), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
+- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, or set one target's own env with `huta env`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes, diag and data du/ls), freeing room in cleanable directories (data rm/prune), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
 - [FAQ](https://huta.run/docs/faq.md): exact refusal messages and Telegram button replies, and what to do about each
 
 ## Optional
@@ -894,7 +894,8 @@ releases. If the project needs one of those, tell the human.
 - No prod data from dev, and no logs beyond what the host gives you redacted: `huta status`,
   `huta log`, `huta jobs`, `huta logs`, `huta egress-log`, `huta traffic`, `huta crashes`,
   `huta diag` and `huta data du|ls` (what fills a data volume: sizes, and names where the
-  operator allows them; [data.md](data.md)) exist. `huta snapshot request` gets a copy of a target's data only as the repo's
+  operator allows them; [data.md](data.md)) exist. `huta data rm|prune` frees room, but only in
+  the directories the live release's `app.toml` declares `cleanable`. `huta snapshot request` gets a copy of a target's data only as the repo's
   `[[snapshot]]` command sanitized it, and only after the owner approves that file (pull
   transport; push is *planned*; see [rules.md](rules.md#data-snapshots)).
   Raw data export is the owner's step on the host (`sudo huta data export`).
@@ -1059,7 +1060,7 @@ timeout = "10m"
 | `order` | array of strings | required; every component exactly once, no duplicates |
 | `images` | table of tables | required; 1..8 `[images.<name>]` |
 | `components` | table of tables | required; 1..8 components, exactly one of them the public HTTP one (below) |
-| `state` | table | optional; `kind` (`"none"` default, or `"data"`), and with data `schema` and `runs_on` (below) |
+| `state` | table | optional; `kind` (`"none"` default, or `"data"`), and with data `schema`, `runs_on` and `cleanable` (below) |
 | `migrate` | table | optional; a migration this release runs before its code starts (below) |
 | `external` | table of tables | optional; files to publish to Cloudflare Pages or Workers after the switch (below) |
 | `build` | table | optional; only `test` (accepted; `huta pack` does not run it yet) |
@@ -1175,6 +1176,30 @@ The host records the schema the data is at. At plan time: the same schema runs a
 higher one needs `[migrate]`; a lower one is refused (going back is a restore, never a migration
 down); a target whose data has a schema refuses a release that declares none. The first release
 that declares a schema without `[migrate]` just starts the record.
+
+With data, `cleanable` names the directories that hold only disposable things (caches, temp
+files, old logs). A dev box may empty them on the live volume at any time, without a tap, with
+`huta data rm` and `huta data prune` ([A full data volume](data.md#5-cleanable-directories)):
+
+```toml
+[state]
+kind = "data"
+cleanable = ["cache/", "tmp/", "logs/"]
+```
+
+- Up to 20 directories, each relative to the data path and ending in `/`. Each part is 1 to 64
+  of `A-Z a-z 0-9 . _ -`; no `.`, `..`, empty part or leading `/`. `lost+found/` is refused.
+- Each one at most once, and none inside another: `["cache/", "cache/thumbs/"]` is refused
+  (keep `cache/`). Matching is by whole parts, so `cache/` never covers `cache-old/`.
+- A directory that doesn't exist on the volume is no error.
+- Only with `kind = "data"`. An empty list is the same as none.
+- The plan lists a change against the live release as `🧹 cleanable: +cache/ −old/` (with "a box
+  may empty these directories of the live volume at any time, without a tap" when one is
+  added). Such a release is never code-only, so it always waits for the owner's tap.
+- What a box may remove follows the **live** release: a directory you add becomes cleanable
+  when that release is live, and one you drop stops being cleanable then.
+- Your app must cope with these directories, or anything in them, vanishing at any moment
+  ([Runtime](runtime.md#cleanable-directories)). Never put the only copy of anything there.
 
 ### `[migrate]`
 
@@ -1460,7 +1485,7 @@ secrets = ["API_TOKEN"]          # names; values set with `huta secret set` on t
 job_secrets = { watch = ["CHAT_TOKEN"] }   # secrets only that job gets, never the web container
 egress = ["api.example.com:443", "*.cdn.example.net:443"]   # or "none" (default)
 upstreams = ["vpn-exit"]         # named host services from huta.toml [upstreams.*]
-data = { size = "2g", backup = "hourly", concurrent = false }   # + browse = "dirs", warn = 85
+data = { size = "2g", backup = "hourly", concurrent = false }   # + browse = "dirs", warn = 85, maint = true
 access_log = true                # false: no access log for this site
 logs = { days = 7, max = "200m", boxes = true, jobs = false }   # huta logs (these are the defaults)
 crashes = 11                     # its Bugsink project id, for huta crashes (needs [crashes] in huta.toml)
@@ -1496,7 +1521,7 @@ see each other: the box is the unit huta can tell apart.
 | `job_secrets` | table | `{}` | job name → secret names given **only** to that job's runs (not to the web container); names as for `secrets`, not also in `env` or `secrets` |
 | `egress` | `"none"` or array | `"none"` | entries `host:port`, `*.suffix:port`, `*:port` or a literal `ip:port` (`[v6]:port`) |
 | `upstreams` | array | `[]` | names defined in `huta.toml` `[upstreams.<name>]` |
-| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99) ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
+| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99), `maint` whether a box may `huta data rm|prune` in the live release's `cleanable` directories (default `true`; `false` refuses with "maint is off") ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
 | `access_log` | bool | `true` | |
 | `crashes` | int | | the target's Bugsink project id (`huta crashes`); with `monitor.errors` huta uses this project instead of making one |
 | `monitor` | table | | `{ uptime, jobs, errors, analytics }` booleans: what huta wires the target into (needs `[monitoring]` in `huta.toml`; `errors` needs `[monitoring.bugsink]`, `jobs` `[monitoring.healthchecks]`; `jobs` is *planned*). With `errors`, a release that gets `SENTRY_DSN` may also reach the Bugsink host on 443 |
@@ -1708,6 +1733,28 @@ components that name it and in every job that runs in one of them.
   [A full data volume](data.md) says what to do, step by step.
 - Nothing else is writable except `/tmp` (tmpfs, lost on restart).
 
+### Cleanable directories
+
+`[state] cleanable = ["cache/", "tmp/", "logs/"]` ([Contract](contract.md#state)) tells the
+host that these directories of the data volume hold nothing that matters. A dev box may then
+empty them on the **live** volume, while your app runs, with no tap and no backup copy first
+(`huta data rm`, `huta data prune`; [A full data volume](data.md#5-cleanable-directories)).
+So write the app for that:
+
+- Anything in them, or a whole subdirectory, can vanish at any moment, between two of your
+  system calls. A cache miss must rebuild, not fail; a temp file you are still writing may lose
+  its name (your open file keeps working, but you can't reopen it by name).
+- The directory you declared stays (`rm cache/` empties it). Directories inside it may be
+  removed, so create them again before you write (`mkdir -p` / `os.makedirs(…, exist_ok=True)`).
+- Never keep the only copy of anything there: users' uploads, a database, a queue, state a
+  restart needs.
+- A file your process still has open keeps its room until you close it. Close temp files and
+  rotate logs by reopening them, or the room comes back only at the next restart.
+- `/healthz` must not depend on anything in them.
+- Don't build a directory in a cleanable directory and then move it out (into `uploads/`):
+  a cleanup running at that moment may already be inside it. Build it outside, or move single
+  files (a file is removed by its name, so once moved it is safe).
+
 ### Postgres
 
 With `state.kind = "postgres"` (and `postgres = { … }` granted in the registry), every component
@@ -1875,9 +1922,12 @@ get a new release live either. This page is what to do from a dev box: see it co
 fills it, and get room back.
 
 What you can do today: read the warning, read `huta status`, and run `huta data du` and
-`huta data ls`, which are read-only. To free room you change the app (a cleanup in code or in a
-`[[jobs]]`) or ask the operator to grow the volume. Deleting from a box and running the repo's
-own maintenance code on the live volume are *planned* (see [Planned](#planned)).
+`huta data ls`, which are read-only. In the directories your `app.toml` declares `cleanable`
+(caches, temp files, old logs), `huta data rm` and `huta data prune` free room at once, with no
+tap. Anything else is code in a release (a cleanup in the app or in a `[[jobs]]`), or the
+operator grows the volume. Deleting elsewhere from a box (with the owner's tap and an undo) and
+running the repo's own maintenance code on the live volume are *planned* (see
+[Planned](#planned)).
 
 ## 1. The warning
 
@@ -1886,13 +1936,17 @@ blocks **or** inodes reach the registry's `data.warn` (default 85 %), and again 
 99 %, the owner gets one Telegram message, where release messages go:
 
 ```
-💾 shop/prod data 91% used (1.8 of 2 GiB, inodes 12%); the host disk can grow it to 6 GiB (data.size, huta data ensure)
+💾 shop/prod data 91% used (1.8 of 2 GiB, inodes 12%); in cleanable dirs: 0.4 GiB (huta data rm|prune); the host disk can grow it to 6 GiB (data.size, huta data ensure)
 ```
 
 - Each level is said **once**. It is said again only after use has fallen 5 points below it
   and then climbed back (85 % fires again after use was under 80 %).
 - Blocks and inodes are separate. Many small files can fill the inodes while plenty of space
   is left: `inodes 97%` means "too many files", not "too many bytes".
+- "in cleanable dirs: N GiB" is how much of the use sits in the live release's `cleanable`
+  directories, from the last `huta data du` of the whole volume (yours, another box's or the
+  operator's), if that ran within a day and no `rm` or `prune` ran since. Without such a `du`
+  the clause is left out: the warning itself never walks the volume.
 - "the host disk can grow it to N GiB" is how far the operator could grow `data.size` today,
   with every other volume full and a reserve kept. "the host disk has no room to grow it" means
   growing isn't an option: room must come from the data.
@@ -1929,15 +1983,16 @@ bytes (file sizes) and the number of files in its whole subtree, largest first, 
 $ huta data du shop prod
 shop/prod data: 1.8 GiB of 2.0 GiB used (91 %), inodes 12 % · browse dirs
 the volume: 1.8 GiB allocated, 1.7 GiB apparent, 48210 files · depth 2
+in cleanable dirs (cache/, logs/): 474.5 MiB allocated, 39106 files
 
  allocated    apparent     files  directory
    1.1 GiB     1.1 GiB      9102  uploads/
  904.2 MiB   900.8 MiB      9050  uploads/originals/
- 410.5 MiB   352.0 MiB     38400  cache/
- 398.0 MiB   340.1 MiB     38012  cache/thumbs/
+ 410.5 MiB   352.0 MiB     38400  cache/  [cleanable]
+ 398.0 MiB   340.1 MiB     38012  cache/thumbs/  [cleanable]
  220.3 MiB   220.1 MiB         2  db/
  180.0 MiB   180.0 MiB        52  uploads/tmp-import/
-  64.0 MiB    63.9 MiB       706  logs/
+  64.0 MiB    63.9 MiB       706  logs/  [cleanable]
 
 note: 12 more hard links to files already counted were counted once
 ```
@@ -1952,6 +2007,11 @@ How to read it:
   it. The note gives how many extra links there were.
 - `lost+found` (the filesystem's own) is left out. Symlinks are counted as links, never
   followed. Fifos, sockets and devices are counted, never opened.
+- `[cleanable]` marks a directory that is, or lies in, one of the live release's `cleanable`
+  directories ([below](#5-cleanable-directories)): `huta data rm` and `prune` work there. The
+  `in cleanable dirs` line sums them at any depth, so it is right even when a row is cut off.
+  When you name a directory with nothing cleanable below it, the line says `(none below this
+  directory)`.
 - `--depth` goes to 3 with `browse = "dirs"` and to 4 with `"files"`. To look deeper, give a
   directory instead: `huta data du shop prod uploads/originals`.
 
@@ -2024,13 +2084,155 @@ target, and say why.
 - No file contents, ever. A sanitized copy of the data is `huta snapshot`
   ([Rules](rules.md#data-snapshots)).
 
+## 5. Cleanable directories
+
+Declare in `app.toml` which directories hold only disposable things
+([Contract](contract.md#state)):
+
+```toml
+[state]
+kind = "data"
+cleanable = ["cache/", "tmp/", "logs/"]
+```
+
+The release that adds them shows `🧹 cleanable: +cache/ +tmp/ +logs/; a box may empty these
+directories of the live volume at any time, without a tap` in its plan, and the owner approves
+it like any change that isn't code-only. From the moment that release is live, any granted box
+may empty them with `huta data rm` and `huta data prune`, at once.
+
+- Only the **live** release counts. A directory you add in a release that isn't live yet isn't
+  cleanable; one you drop stops being cleanable when that release goes live.
+- Paths match by whole parts: `cache/` covers `cache/thumbs/x.jpg`, never `cache-old/`.
+- Up to 20 directories, none inside another, each ending in `/`; parts of `A-Z a-z 0-9 . _ -`.
+- No backup copy is taken first: the repo said these are disposable. Your app must cope with
+  them, or anything in them, vanishing at any moment ([Runtime](runtime.md#cleanable-directories)).
+  Don't put users' files, a database or a queue there.
+- The operator can turn it off per target (registry `data.maint = false`).
+
+## 6. `huta data rm`: empty a directory, remove files
+
+```
+huta data rm <project> <target> PATH… [--dry-run]
+```
+
+Up to 100 paths, each relative to the data path, each inside a cleanable directory.
+
+- A cleanable directory itself (`cache/`) is **emptied and kept**: everything in it goes, the
+  directory stays.
+- Any other directory (`cache/thumbs/`) is removed with everything in it.
+- A file, symlink, fifo or socket is removed as itself. A symlink is never followed: removing
+  `cache/link` removes the link, never what it points to.
+- A path that isn't there is no error (`N of the paths were not there`), so running the same
+  command twice is safe.
+
+Run it with `--dry-run` first. It walks the same way and removes nothing:
+
+```
+$ huta data rm shop prod cache/thumbs/ --dry-run
+shop/prod data rm --dry-run: cache/thumbs/
+DRY RUN: nothing was removed
+would remove: 38 012 files and 41 directories, 398.0 MiB allocated
+note: run it again without --dry-run to remove them
+
+$ huta data rm shop prod cache/thumbs/
+shop/prod data rm: cache/thumbs/
+removed: 38 012 files and 41 directories, 398.0 MiB unlinked
+free space: 190.2 MiB → 588.1 MiB (+397.9 MiB)
+```
+
+## 7. `huta data prune`: remove what is old
+
+```
+huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]
+```
+
+Removes the **regular files and symlinks** below `DIR` (a cleanable directory or one inside
+it) whose last modification (mtime) is older than `--older-than`, then the directories below
+`DIR` that are empty afterwards. `DIR` itself always stays. Fifos, sockets and devices are left
+alone.
+
+- `--older-than`: an age like `90m`, `36h` or `14d`, from 1 hour to 3650 days.
+- `--name`: only names matching this pattern (`*.log`, `session-*`, `*.[0-9].gz`): shell-style
+  `*`, `?` and `[…]`, matched against the name alone (no `/`), case-sensitive, at most 64
+  characters. Quote it so your shell doesn't expand it.
+
+```
+$ huta data prune shop prod logs/ --older-than 14d --name '*.log' --dry-run
+shop/prod data prune --dry-run: logs/, older than 14d, names '*.log'
+DRY RUN: nothing was removed
+would remove: 640 files and 3 directories, 58.2 MiB allocated
+note: run it again without --dry-run to remove them
+
+$ huta data prune shop prod logs/ --older-than 14d --name '*.log'
+shop/prod data prune: logs/, older than 14d, names '*.log'
+removed: 640 files and 3 directories, 58.2 MiB unlinked
+free space: 588.1 MiB → 646.3 MiB (+58.2 MiB)
+```
+
+## 8. What `rm` and `prune` answer, and what they don't do
+
+- **"unlinked" and "free space" are separate numbers.** "unlinked" is the allocated size of
+  what was removed. "free space" is what the volume reports before and after. They differ when:
+  - **a running process still holds a deleted file open** (a log your app writes to, a temp file
+    it never closed). Its blocks come back only when the process closes it or ends. When
+    unlinked is more than twice the gain and over 64 MiB, the answer says `note: some deleted
+    files are still open by a running process; their room comes back when it restarts (the
+    next release, or the operator's huta restart)`. Fix the app (close files, reopen logs on
+    rotation) and release it, or ask the owner for a restart.
+  - **a file has other hard links** outside what you removed: `note: N files have other hard
+    links: their room comes back only when the last link goes`.
+  - the app wrote meanwhile.
+- **It works as the app's own user, inside the volume.** The host runs it in a child process
+  that gives up root first and resolves every path from the cleanable directory without
+  following any symlink or leaving the volume. So it can't remove what the app couldn't, and a
+  symlink in `cache/` pointing at `/etc` or at `uploads/` is removed as a link, nothing more.
+  A path whose first part is `lost+found` is refused (for the operator too), and
+  `cleanable = ["lost+found/"]` is refused in `app.toml`.
+- **The same path twice, or a path inside another one you named, is dropped**, so
+  `rm cache/ cache/thumbs/` counts and removes `cache/` once.
+- **Don't move directories out of a cleanable directory while it is cleaned.** Before each
+  removal the host checks that every directory it went down through is still where it was;
+  a directory your app renamed away (built in `tmp/`, moved to `uploads/`) is left alone and
+  counted as `moved`. A tiny window between that check and the removal remains, so the app
+  must not move directories out of a cleanable directory. Files moved out are safe: a file is
+  removed by its name in its directory, so once moved it isn't found.
+- **Errors are counted, not fatal**: `errors: 3 permission (the app's user can't remove
+  them)`, `symlink`, `not a directory`, `other filesystem`, `changed` (replaced while it was
+  removed), `not empty` (written into meanwhile), `moved` (a directory was renamed while it
+  was emptied; left alone). The rest goes on.
+- **Budget**: one call from a box removes up to 500 000 entries and works up to 20 s (the
+  operator's on the host: 120 s). Then it says `stopped at the budget (500 000 removals or 20
+  s); run it again to go on` (the client adds a line on stderr). Run the same command again:
+  what is gone isn't found again, so the next run goes on. Entries `prune` keeps cost only
+  time, so a run makes progress as long as walking past them fits in the 20 s; for a directory
+  with millions of entries, name a smaller one. When a run was killed or the host restarted,
+  part is removed, and the same command finishes it.
+- **One at a time, never during a release.** It takes the target's lock (a release, backup,
+  restore, import or job holds it) and then the data lock, without waiting: a busy target
+  answers `busy: …; try again`. It is also refused while a release was interrupted, a data
+  import was interrupted or a backup copy is being rotated.
+- **The owner is told.** A run that unlinked something sends one Telegram message, where
+  release messages go: `🧹 box dev unlinked 3.1 GiB in shop/prod cache/ (1 240 files, free
+  space +3.0 GiB)`. Both numbers, since a file still open keeps its blocks. A run the host had
+  to kill says `🧹 box dev cleaned in shop/prod cache/: interrupted (timeout), totals
+  unknown`. At most one message per target per 10 minutes; runs in between are summed into the
+  next one (`… (1 300 files, free space +3.1 GiB, 3 runs)`). A `--dry-run` or a run that
+  removed nothing sends none.
+- **It is recorded**: events `data-rm` / `data-prune` on the host, a start before anything is
+  removed and an end with your box, the counts, bytes and time. They name the cleanable
+  directory, never your paths.
+- **Not undoable.** There is no copy. That is why only declared directories qualify, and why
+  `--dry-run` comes first.
+
 ## What to do next
 
-1. **Is it the app's own leftovers?** Caches, temp files, old logs, stale imports. Fix the
-   code that leaves them: delete temp files when done, rotate logs, cap the cache. To clear
-   what is there now, add a cleanup to the app or a `[[jobs]]` entry
-   ([Runtime](runtime.md#jobs)) and release it. A job runs in the live image with the data
-   mounted, so it can delete under the data path.
+1. **Is it the app's own leftovers?** Caches, temp files, old logs, stale imports. If they sit
+   in a `cleanable` directory, `huta data prune` or `huta data rm` frees the room now (step 7 or
+   6). If they don't, declare the directory `cleanable` in a release (when it really holds only
+   disposable things) or add a cleanup to the app or a `[[jobs]]` entry
+   ([Runtime](runtime.md#jobs)); a job runs in the live image with the data mounted, so it can
+   delete under the data path. Then fix the code that leaves them: delete temp files when done,
+   rotate logs, cap the cache.
 2. **Can it shrink?** Compress old logs, `VACUUM` an SQLite database, recompress images. That
    is code too: a job or a step in the app. Most shrinking needs free room first: gzip writes
    the new file before it removes the old one, and `VACUUM` needs room the size of the database.
@@ -2039,8 +2241,8 @@ target, and say why.
    `data.size` in the registry (never shrink). The next release or `huta data ensure` applies it.
    The warning says how far the host disk allows.
 4. **A deleted file can keep its room.** A process that still holds a deleted file open keeps
-   its blocks until it ends. If use doesn't drop after a cleanup, the next release (or the
-   operator's `huta restart`) gives the room back.
+   its blocks until it ends. If use doesn't drop after a cleanup (the answer's open-files
+   note), the next release (or the operator's `huta restart`) gives the room back.
 5. **The release itself fails on a full disk.** A new release can't free room if it can't pass
    `/healthz`: make `/healthz` cope with a full disk (read-only checks), or ask the operator to
    grow the volume first.
@@ -2062,14 +2264,29 @@ target, and say why.
 | `bad dir: …` | the path broke the rules: relative to the data path, no leading `/`, no `.` or `..`, no empty component, at most 1024 bytes |
 | `this host's kernel has no openat2 …` | the host can't confine the walk safely (Linux 5.6 or later needed); tell the operator |
 
+`huta data rm` and `huta data prune`:
+
+| Answer | What to do |
+|---|---|
+| `<path> is not in a cleanable directory of the live release (cleanable: cache/, logs/); deletes elsewhere need the owner (planned: D3)` | the path is outside every cleanable directory of the **live** release. Nothing was removed, also not the other paths of the same request (`; nothing was removed`). Check the spelling (`cache/` doesn't cover `cache-old/`), declare the directory in a release, or ask the owner |
+| `… (the live release declares no [state] cleanable directories) …` | the live release has no `cleanable`: add it to `app.toml` and release it |
+| `nothing is live for <p>/<t>: cleanable directories come from the live release` | release first |
+| `maint is off for <p>/<t> (the registry's data.maint); ask the operator` | the operator doesn't allow box deletes on this target; ask, and say why |
+| `busy: a release, backup or job of <p>/<t> is running; try again` | wait for it to finish (`huta status`, `huta jobs`), then run the same command again |
+| `a data operation of <p>/<t> is running; try again` | another `du`, `ls`, `rm` or `prune` of the target runs; try again in a few seconds |
+| `a release of <p>/<t> was interrupted; the operator runs huta reconcile <p> <t> first` | tell the owner |
+| `a data import of <p>/<t> was interrupted; the operator runs huta data import again first` | tell the owner |
+| `a backup copy of <p>/<t> is being rotated or pinned; try again in a minute` | try again |
+| `the data volume of <p>/<t> did not finish in 25 s (a backup may have it frozen); part may be removed: run it again to go on` | run the same command again; the owner was told |
+| `<path>: lost+found is the filesystem's own; huta data never touches it` | leave `lost+found` alone |
+| `huta data prune needs --older-than (like 14d)` / `--older-than must be 1h..3650d` | give an age in that range |
+| `--name is a pattern for one name …` | no `/`, at most 64 characters; it matches the name only |
+| `huta data rm needs a path below the top of the volume` / `bad path: …` | name a path inside a cleanable directory, by the path rules above |
+
 ## Planned
 
 From the plan for this feature (not available yet):
 
-- **Cleanable directories** (D2): `cleanable = ["cache/", "tmp/", "logs/"]` under `[state]`
-  in `app.toml`, so `huta data rm` and `huta data prune --older-than 14d` can empty those
-  directories at once, without a tap. `du` would mark them, and the warning would say how much
-  of the use they hold.
 - **Deletes elsewhere** (D3): `huta data rm` outside `cleanable` makes a plan the owner approves
   with one tap. The files are copied aside first, and the operator can put them back with
   `huta data undo`.
@@ -2078,7 +2295,8 @@ From the plan for this feature (not available yet):
   secrets.
 - A one-off command on the live data (D5) is deferred, and there will never be a shell.
 
-Until these exist, freeing room is code in a release (step 1) or the operator's work.
+Until these exist, freeing room outside `cleanable` is code in a release (step 1) or the
+operator's work.
 
 
 ---
@@ -2638,7 +2856,33 @@ largest first, with type, allocated size, modification time (UTC) and name. With
 The walk runs on the host as the app's user, confined to the volume (no symlink followed, no
 file opened). Names pass the log gate, and control and bidi characters show as `\u…`. A walk
 stops at 200 000 entries or 20 s; the answer then starts with `AT LEAST:` and the client adds a
-note on stderr. [A full data volume](data.md) has example output and what to do next.
+note on stderr. Directories in the live release's `cleanable` list are marked `[cleanable]`,
+and a line sums what they hold. [A full data volume](data.md) has example output and what to
+do next.
+
+### `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]`
+
+Frees room on the live data volume, at once and without a tap, but only inside the
+`[state] cleanable` directories of the **live** release (request op `data`, actions `rm` and
+`prune`). `rm`: up to 100 paths; a cleanable directory itself is emptied and kept, any other
+directory is removed with its content, anything else is removed as itself (a symlink is never
+followed). `prune`: below `DIR`, the regular files and symlinks older than `--older-than`
+(mtime; `90m`, `36h`, `14d`; 1h..3650d), only names matching `--name` when given (shell-style,
+case-sensitive, at most 64 characters, no `/`), then the directories left empty; `DIR` stays.
+`--dry-run` counts and removes nothing: use it first.
+
+The answer: files and directories removed, bytes unlinked (allocated), free space before and
+after, paths that weren't there, errors by kind, and notes (hard links; files still held open
+by a running process, whose room comes back only at a restart). A run is refused whole when
+one path lies outside every cleanable directory, without `data.maint` in the registry, while a
+release, backup or job of the target runs (`busy: …; try again`), or while another data
+command of the target runs, or for a path starting with `lost+found`. The same path twice, or
+one inside another, counts once. One call stops at 500 000 removals or 20 s and says so (`run
+it again to go on`; the client adds a line on stderr); running the same command again goes on.
+The owner gets a `🧹` Telegram notice for a run that unlinked something, with the bytes
+unlinked and the free-space change (at most one per target per 10 minutes, the rest summed),
+and one when the host had to kill a run (`interrupted (timeout), totals unknown`). Exits 1 on a refusal. [A full data volume](data.md#5-cleanable-directories)
+has the rules and example output.
 
 ### Services huta doesn't run (`legacy`)
 
@@ -2845,7 +3089,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta egress-log` / `traffic` / `crashes <project> <target> [--since …]` | as on dev |
 | `huta monitor status\|ensure <project> <target>` | monitoring hooks: what is wired up for the target (a Bugsink project and its DSN, a Matomo site, a healthchecks check), and `ensure` makes what is missing. Failures are events, never release outcomes. `status` also shows the last probe |
 | `huta watch <release>` | the release's watch window: state, sources, reasons, how many answers each source gave, and whether unattended releases of the target are blocked. `--ack` (root on the host) acknowledges its `degraded` / `unknown` verdicts and ↩️ presses |
-| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured; and, with or without `[monitoring]`, reads each mounted data volume's blocks and inodes (in a child with a 5 s deadline) and sends the owner one `💾` Telegram message (event `data-warn`) when one crosses the registry's `data.warn` (default 85 %), 95 % or 99 %; a level fires again only after use fell 5 points below it. The state is `<state>/monitor/data.json`, written before the message |
+| `huta monitor tick` | run every minute by `huta-monitor.timer`: gives a waiting plan whose Telegram message or buttons didn't get there another try; and (only with `[monitoring]`) probes the public health URL of every target with `monitor.uptime` (`ok: true` and the live sha), keeps the last 60 results, records `probe-down` / `probe-up` events, and pings healthchecks checks when configured; and, with or without `[monitoring]`, reads each mounted data volume's blocks and inodes (in a child with a 5 s deadline) and sends the owner one `💾` Telegram message (event `data-warn`) when one crosses the registry's `data.warn` (default 85 %), 95 % or 99 %; a level fires again only after use fell 5 points below it. The state is `<state>/monitor/data.json`, written before the message. It also sends the `🧹` sums of box `huta data rm|prune` runs whose 10-minute window is over (`<state>/monitor/data-clean.json`) |
 | `huta secret list\|set\|rm _platform [NAME]` | the host's own tokens (`GITHUB_TOKEN`, `CLOUDFLARE_API_TOKEN`, `BUGSINK_TOKEN`, `HEALTHCHECKS_API_KEY`, `MATOMO_TOKEN`); `set` reads the value from stdin; containers never get them |
 | `huta diag <project> <target> <name>` | as on dev; recorded with the operator's name |
 | `huta logs-collect` | store new slot output of every target, then apply the size caps (run every minute by `huta-logs.timer`) |
@@ -2870,7 +3114,8 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
-| `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host`. Deleting (`rm`, `prune`, `undo`) is *planned* ([A full data volume](data.md#planned)) |
+| `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host` |
+| `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]` | the operator's delete: like a box's, but anywhere in the volume (no `cleanable` needed, no `data.maint`), still as the app's user, confined to the volume, never following a symlink, under the target and data locks. A cleanable directory named itself is emptied and kept; `prune ''` works on the whole volume (`lost+found` skipped; a path starting with `lost+found` is refused). A call may take 120 s (a box's: 20 s). Recorded as `data-rm` / `data-prune` with `host`; no `🧹` notice. No undo: `--dry-run` first. Deletes from a box outside `cleanable` (a plan with an undo, `huta data undo`) are *planned* ([A full data volume](data.md#planned)) |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |
@@ -3426,13 +3671,18 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
 - `huta data du <project> <target> [DIR]`: what fills the data volume, directory sizes and file
   counts; `huta data ls` lists one directory's files where the operator set `browse = "files"`
   ([A full data volume](data.md)). Read-only, walked as the app's user;
+- `huta data rm|prune <project> <target> …`: frees room, but only inside the `cleanable`
+  directories the live release's `app.toml` declares (the owner approved them with that
+  release) and where the operator allows it (`data.maint`). Removed as the app's user, inside
+  the volume; the owner gets a `🧹` notice. Run it with `--dry-run` first;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
   `huta logs` and `huta crashes` with that name;
 - `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
   after the owner approves it ([below](#data-snapshots)).
 
 You never get a shell, Docker access or the data directory (`du` and `ls` show sizes and
-names, never contents; deleting from a box is *planned*). Raw data export exists on the
+names, never contents; `rm` and `prune` remove only in `cleanable` directories, and deleting
+anywhere else from a box is *planned*: a plan the owner approves, with an undo). Raw data export exists on the
 host only: the owner runs `sudo huta data export` and decides what to hand over.
 
 ## Data snapshots
@@ -3690,7 +3940,7 @@ release list above it is still right. Ask the operator if it persists.
 
 ## A full data volume
 
-What each answer of `huta data du|ls` means ([A full data volume](data.md) has the whole story).
+What each answer of `huta data du|ls|rm|prune` means ([A full data volume](data.md) has the whole story).
 
 **`ConfigError: myapp/prod has no data volume (no data in the host registry)`**: the target
 has no data volume, so there is nothing to read.
@@ -3746,6 +3996,83 @@ and control and bidi characters are shown escaped so that they can't fake the ou
 app's user can read, and hard links once. A deleted file that a process still holds open is
 in neither, but keeps its blocks until that process ends (a release or `huta restart` frees
 them). Inodes fill separately from blocks: `inodes 97%` means too many files.
+
+### `huta data rm` and `huta data prune`
+
+**`ConfigError: cache-old/ is not in a cleanable directory of the live release (cleanable: cache/, logs/); deletes elsewhere need the owner (planned: D3)`**:
+a box may remove only inside the `[state] cleanable` directories of the **live** release, and
+matching is by whole path parts (`cache/` doesn't cover `cache-old/`). With `; nothing was
+removed` at the end, the request also held paths that were fine: nothing of it ran. Fix the
+path, or declare the directory in `app.toml` and release it (only if everything in it is
+disposable), or ask the owner. Deletes elsewhere with the owner's tap are *planned*.
+
+**`… (the live release declares no [state] cleanable directories) …`**: add `cleanable` to
+`[state]` in `app.toml` ([Contract](contract.md#state)) and get that release approved and live.
+A release that adds it but isn't live yet doesn't count.
+
+**`ConfigError: nothing is live for myapp/prod: cleanable directories come from the live release`**:
+release first.
+
+**`ConfigError: maint is off for myapp/prod (the registry's data.maint); ask the operator`**:
+the operator turned box deletes off for this target. Ask, and say what you want to remove and
+why.
+
+**`ConfigError: busy: a release, backup or job of myapp/prod is running; try again`**: `rm` and
+`prune` never run alongside a release, backup, restore, import or job of the target, and they
+don't queue. Check `huta status` and `huta jobs`, then run the same command again.
+
+**`ConfigError: a data operation of myapp/prod is running; try again`**: another `du`, `ls`,
+`rm` or `prune` of the target is running. Try again in a few seconds.
+
+**`ConfigError: a release of myapp/prod was interrupted; the operator runs huta reconcile myapp prod first`**
+(also `a data import of myapp/prod was interrupted; …`): the target is between steps of
+something only the operator can finish. Tell the owner.
+
+**`ConfigError: a backup copy of myapp/prod is being rotated or pinned; try again in a minute`**:
+a backup is publishing its copy right now. Try again.
+
+**`ConfigError: the data volume of myapp/prod did not finish in 25 s (a backup may have it frozen); part may be removed: run it again to go on`**:
+the host killed the run. Whatever it removed stays removed; the same command finishes the
+rest. The owner gets `🧹 … interrupted (timeout), totals unknown`.
+
+**`ConfigError: lost+found/x: lost+found is the filesystem's own; huta data never touches it`**:
+a path whose first part is `lost+found` is always refused, for the operator too.
+
+**`ConfigError: huta data prune needs --older-than (like 14d)`**, **`--older-than must be
+1h..3650d`**, **`--older-than is an age like 36h or 14d`**: give an age such as `90m`, `36h` or
+`14d`.
+
+**`ConfigError: --name is a pattern for one name (like '*.log'): 1..64 characters, no / and no control characters`**:
+`--name` matches the file's name only, never a path. Name the directory as `DIR` instead.
+
+**`ConfigError: huta data rm needs a path below the top of the volume`**, **`RequestError: bad
+path: …`**: name paths inside a cleanable directory, by the same rules as `bad dir` above.
+**`RequestError: data rm takes no older_than`** (or another field): `--older-than` and
+`--name` are for `prune`, `--depth` for `du`.
+
+**The answer says `stopped at the budget (500 000 removals or 20 s); run it again to go on`**:
+one call from a box does that much. Run the same command again; the next run goes on. If runs
+remove nothing new, the directory holds too many entries to walk past in 20 s: name a smaller
+directory.
+
+**The answer says `some deleted files are still open by a running process`**: the files are
+gone, but a process (usually your app: a log it writes to, a temp file it never closed) still
+holds them open, so the room comes back only when it closes them or restarts. That is the next
+release, or ask the owner for `huta restart`. Then fix the app: close temp files, reopen logs
+when they rotate.
+
+**The answer says `errors: 3 permission (the app's user can't remove them)`**: `rm` and
+`prune` run as the app's user, so what the app couldn't remove stays. Other kinds: `symlink`
+or `not a directory` (a path passes through a symlink or names a file as a directory; never
+followed), `other filesystem` (never crossed), `changed` or `not empty` (the app wrote there
+meanwhile: run it again), `moved` (the app renamed a directory while it was being emptied: it
+was left alone; don't move directories out of a cleanable directory).
+
+**I ran `rm` on `cache/` and the directory is still there**: a cleanable directory itself is
+kept and only emptied, so the app can go on writing to it. Directories inside it are removed.
+
+**There is no undo for `rm` or `prune`**: no copy is taken, because the repo declared the
+directories disposable. Use `--dry-run` first.
 
 ## Transport errors
 

@@ -199,7 +199,7 @@ release list above it is still right. Ask the operator if it persists.
 
 ## A full data volume
 
-What each answer of `huta data du|ls` means ([A full data volume](data.md) has the whole story).
+What each answer of `huta data du|ls|rm|prune` means ([A full data volume](data.md) has the whole story).
 
 **`ConfigError: myapp/prod has no data volume (no data in the host registry)`**: the target
 has no data volume, so there is nothing to read.
@@ -255,6 +255,83 @@ and control and bidi characters are shown escaped so that they can't fake the ou
 app's user can read, and hard links once. A deleted file that a process still holds open is
 in neither, but keeps its blocks until that process ends (a release or `huta restart` frees
 them). Inodes fill separately from blocks: `inodes 97%` means too many files.
+
+### `huta data rm` and `huta data prune`
+
+**`ConfigError: cache-old/ is not in a cleanable directory of the live release (cleanable: cache/, logs/); deletes elsewhere need the owner (planned: D3)`**:
+a box may remove only inside the `[state] cleanable` directories of the **live** release, and
+matching is by whole path parts (`cache/` doesn't cover `cache-old/`). With `; nothing was
+removed` at the end, the request also held paths that were fine: nothing of it ran. Fix the
+path, or declare the directory in `app.toml` and release it (only if everything in it is
+disposable), or ask the owner. Deletes elsewhere with the owner's tap are *planned*.
+
+**`… (the live release declares no [state] cleanable directories) …`**: add `cleanable` to
+`[state]` in `app.toml` ([Contract](contract.md#state)) and get that release approved and live.
+A release that adds it but isn't live yet doesn't count.
+
+**`ConfigError: nothing is live for myapp/prod: cleanable directories come from the live release`**:
+release first.
+
+**`ConfigError: maint is off for myapp/prod (the registry's data.maint); ask the operator`**:
+the operator turned box deletes off for this target. Ask, and say what you want to remove and
+why.
+
+**`ConfigError: busy: a release, backup or job of myapp/prod is running; try again`**: `rm` and
+`prune` never run alongside a release, backup, restore, import or job of the target, and they
+don't queue. Check `huta status` and `huta jobs`, then run the same command again.
+
+**`ConfigError: a data operation of myapp/prod is running; try again`**: another `du`, `ls`,
+`rm` or `prune` of the target is running. Try again in a few seconds.
+
+**`ConfigError: a release of myapp/prod was interrupted; the operator runs huta reconcile myapp prod first`**
+(also `a data import of myapp/prod was interrupted; …`): the target is between steps of
+something only the operator can finish. Tell the owner.
+
+**`ConfigError: a backup copy of myapp/prod is being rotated or pinned; try again in a minute`**:
+a backup is publishing its copy right now. Try again.
+
+**`ConfigError: the data volume of myapp/prod did not finish in 25 s (a backup may have it frozen); part may be removed: run it again to go on`**:
+the host killed the run. Whatever it removed stays removed; the same command finishes the
+rest. The owner gets `🧹 … interrupted (timeout), totals unknown`.
+
+**`ConfigError: lost+found/x: lost+found is the filesystem's own; huta data never touches it`**:
+a path whose first part is `lost+found` is always refused, for the operator too.
+
+**`ConfigError: huta data prune needs --older-than (like 14d)`**, **`--older-than must be
+1h..3650d`**, **`--older-than is an age like 36h or 14d`**: give an age such as `90m`, `36h` or
+`14d`.
+
+**`ConfigError: --name is a pattern for one name (like '*.log'): 1..64 characters, no / and no control characters`**:
+`--name` matches the file's name only, never a path. Name the directory as `DIR` instead.
+
+**`ConfigError: huta data rm needs a path below the top of the volume`**, **`RequestError: bad
+path: …`**: name paths inside a cleanable directory, by the same rules as `bad dir` above.
+**`RequestError: data rm takes no older_than`** (or another field): `--older-than` and
+`--name` are for `prune`, `--depth` for `du`.
+
+**The answer says `stopped at the budget (500 000 removals or 20 s); run it again to go on`**:
+one call from a box does that much. Run the same command again; the next run goes on. If runs
+remove nothing new, the directory holds too many entries to walk past in 20 s: name a smaller
+directory.
+
+**The answer says `some deleted files are still open by a running process`**: the files are
+gone, but a process (usually your app: a log it writes to, a temp file it never closed) still
+holds them open, so the room comes back only when it closes them or restarts. That is the next
+release, or ask the owner for `huta restart`. Then fix the app: close temp files, reopen logs
+when they rotate.
+
+**The answer says `errors: 3 permission (the app's user can't remove them)`**: `rm` and
+`prune` run as the app's user, so what the app couldn't remove stays. Other kinds: `symlink`
+or `not a directory` (a path passes through a symlink or names a file as a directory; never
+followed), `other filesystem` (never crossed), `changed` or `not empty` (the app wrote there
+meanwhile: run it again), `moved` (the app renamed a directory while it was being emptied: it
+was left alone; don't move directories out of a cleanable directory).
+
+**I ran `rm` on `cache/` and the directory is still there**: a cleanable directory itself is
+kept and only emptied, so the app can go on writing to it. Directories inside it are removed.
+
+**There is no undo for `rm` or `prune`**: no copy is taken, because the repo declared the
+directories disposable. Use `--dry-run` first.
 
 ## Transport errors
 

@@ -272,7 +272,7 @@ class Registry(unittest.TestCase):
 
     def test_bad_values(self):
         for bad in ('browse = "all"', "warn = 100", "warn = 49", 'warn = "85"', "warn = 85.5",
-                    "maint = true"):
+                    "maint = \"yes\""):
             with self.subTest(bad=bad):
                 etc = etc_copy()
                 try:

@@ -14,6 +14,8 @@
   huta secret list|set|import|rm|discard <project> [NAME…] [--from .env]   secrets (values never shown)
   huta data status|ensure|import|export <project> <target> [dir | path…]
   huta data du|ls <project> <target> [DIR] [--depth N]   what fills the data volume
+  huta data rm <project> <target> PATH… [--dry-run]       remove in the volume (as the app's user)
+  huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]
   huta backup <project> <target>               consistent copy + ship (timer runs it too)
   huta job list|run <project> <target> [name]  scheduled jobs of the live release
   huta logs <project> <target> [--since 1h --grep … --slot live --job …]   redacted logs
@@ -305,6 +307,19 @@ def snapshot_lines(old: list, new: list) -> list[str]:
     return out
 
 
+def cleanable_line(old: list, new: list) -> str | None:
+    """The 🧹 line for [state] cleanable added or removed (docs/PLAN-data-files.md, D2): a box
+    may empty these directories on the live volume without a tap, so the owner's tap on the
+    release is what allows it. Any change makes the release infra (never one-tap-clean)."""
+    if set(old) == set(new):
+        return None
+    added = [x for x in new if x not in old]
+    gone = [x for x in old if x not in new]
+    return ("🧹 cleanable: " + " ".join([f"+{x}" for x in added] + [f"−{x}" for x in gone])
+            + ("; a box may empty these directories of the live volume at any time, without a "
+               "tap (huta data rm|prune)" if added else ""))
+
+
 def plan_release(platform, project, st, t, sha, image_id, tag, gh, note="", images=None) -> str:
     """images: {name: image id} for a project with several images (DESIGN-v2 §3); image_id and
     tag are then the public component's."""
@@ -411,6 +426,11 @@ def plan_release(platform, project, st, t, sha, image_id, tag, gh, note="", imag
             changes.append("changed: " + (", ".join(diff) if diff else "runtime config"))
     changes += snapshot_lines((json.loads(live_rel["plan"]).get("effective") or {})
                               .get("snapshot", []) if live_rel else [], eff.get("snapshot", []))
+    from .datause import cleanable
+    line = cleanable_line(cleanable(json.loads(live_rel["app_toml"])) if live_rel else [],
+                          cleanable(app))
+    if line:
+        changes.append(line)
     mon = eff.get("monitor")
     old_mon = (json.loads(live_rel["plan"]).get("effective") or {}).get("monitor") if live_rel else None
     if mon and mon != old_mon:
@@ -1450,6 +1470,15 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
         # Read-only sizes and (browse = "files") names of the volume (docs/PLAN-data-files.md):
         # walked as the project's user, confined to the volume (datafs.py), names gated.
         from . import datause as DU
+        if req["action"] in ("rm", "prune"):
+            # D2: only in the live release's cleanable directories, with data.maint; removed
+            # as the project's user, confined to the volume, under the target and data locks.
+            res = DU.clean(platform, st, project, t, req["action"],
+                           req["paths"] if req["action"] == "rm" else [req["dir"]],
+                           older_than=req.get("older_than"), glob=req.get("glob"),
+                           dry_run=req.get("dry_run", False), who=f"box {box} ({transport})",
+                           box=box)
+            return {"ok": True, "text": res["text"], "cut": res["cut"]}
         res = DU.read(platform, st, project, t, req["action"], req.get("dir", ""),
                       req.get("depth"), who=f"box {box} ({transport})")
         return {"ok": True, "text": res["text"], "at_least": res["at_least"]}
@@ -2186,16 +2215,33 @@ def cmd_data(a):
     t = target_of(project, a.target)
     if not t.data:
         raise ConfigError(f"{project.name}/{t.name} has no data in the host registry")
+    older, glob, dry = (getattr(a, "older_than", None), getattr(a, "name", None),
+                        getattr(a, "dry_run", False))
     if a.action in ("du", "ls"):
         # The operator's view: the same walk and gate as a box's, browse doesn't apply.
         from . import datause as DU
         if len(a.paths) > 1:
             raise ConfigError(f"data {a.action} <project> <target> [DIR]")
+        if older or glob or dry:
+            raise ConfigError("--older-than, --name and --dry-run are for huta data rm|prune")
         say(DU.read(platform, st, project, t, a.action, a.paths[0] if a.paths else "",
                     a.depth, who="host", host=True)["text"])
         return 0
     if a.depth is not None:
         raise ConfigError("--depth is for huta data du")
+    if a.action in ("rm", "prune"):
+        # The operator: anywhere in the volume (no cleanable needed, no data.maint), the same
+        # confined child, locks and events as a box's; no 🧹 notice.
+        from . import datause as DU
+        if a.action == "prune" and len(a.paths) != 1:
+            raise ConfigError("data prune <project> <target> DIR --older-than 14d [--name GLOB]")
+        res = DU.clean(platform, st, project, t, a.action, a.paths,
+                       older_than=older, glob=glob, dry_run=dry, who="host",
+                       host=True)
+        say(res["text"])
+        return 0
+    if older or glob or dry:
+        raise ConfigError("--older-than, --name and --dry-run are for huta data rm|prune")
     if a.action == "status":
         u = D.usage(platform, t)
         img, where = R.data_paths(platform, t)
@@ -2226,7 +2272,7 @@ def cmd_data(a):
             if t.data["backup"] != "off":
                 say(f"backup: {D.backup(platform, t, st, say)}")
         else:
-            raise ConfigError("data status|ensure|import|export|du|ls")
+            raise ConfigError("data status|ensure|import|export|du|ls|rm|prune")
     return 0
 
 
@@ -2495,9 +2541,14 @@ def main(argv=None) -> int:
     s.add_argument("project", nargs="?"); s.add_argument("target", nargs="?")
     s.set_defaults(f=cmd_monitor)
     s = sub.add_parser("data")
-    s.add_argument("action", choices=["status", "ensure", "import", "export", "du", "ls"])
+    s.add_argument("action", choices=["status", "ensure", "import", "export", "du", "ls", "rm",
+                                      "prune"])
     s.add_argument("project"); s.add_argument("target"); s.add_argument("paths", nargs="*")
     s.add_argument("--depth", type=int, help="du: directory levels to show (default 2, max 4)")
+    s.add_argument("--older-than", dest="older_than", help="prune: files older than this (14d)")
+    s.add_argument("--name", help="prune: only names matching this pattern ('*.log')")
+    s.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="rm/prune: count what would go, remove nothing")
     s.set_defaults(f=cmd_data)
     s = sub.add_parser("backup"); s.add_argument("project"); s.add_argument("target")
     s.set_defaults(f=cmd_backup)

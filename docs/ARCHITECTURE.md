@@ -50,14 +50,21 @@ plan stays `planned` or becomes `superseded` / `rejected`.
 
 **Repo side** (`deploy/app.toml`, data only). Strict where it matters: unknown top-level keys,
 unknown keys in `[components.*]`, `[images.*]` (`dockerfile`, `context`), `[state]` (`kind`:
-`none` or `data`), `[build]` (`test`), `[[smoke]]` and `[[jobs]]` are errors; `preflight` and
+`none` or `data`; `cleanable`, below), `[build]` (`test`), `[[smoke]]` and `[[jobs]]` are errors; `preflight` and
 `external` must be empty; `components.*.image` must name the one `[images.*]` table.
 `[[snapshot]]` (docs/PLAN-snapshot.md) names the repo's sanitize commands: 1..5, `name`, `cmd`
 and `check` (argv), `timeout` (≤ 30m), `component` (default: the one that mounts the data);
 only with data or a database, and the data path may not overlap `/snapshot`. It is part of
 `recipe.effective` only when declared on a target whose registry entry allows snapshots
 (elsewhere nothing can run it), and `plan_release` shows each added, changed or removed
-one as a `📦` line with its commands (Telegram shows it too), which makes the release `infra`. v1 keys
+one as a `📦` line with its commands (Telegram shows it too), which makes the release `infra`.
+`[state] cleanable` (docs/PLAN-data-files.md, D2): with `kind = "data"` only, up to 20
+directories relative to the data path, each ending in `/`, components `[A-Za-z0-9._-]{1,64}`
+(never `.`, `..` or empty), unique, none inside another by whole components; `[]` or absent
+leaves no key in the parsed app (plans and goldens unchanged). It is not in `effective`:
+`plan_release` compares the live release's list with the new one and adds a `🧹 cleanable:
++cache/ −old/` line when they differ, which makes the release `infra` (so never one-tap-clean
+for `watch.one_tap_clean`). v1 keys
 (data mount, `concurrent_safe`, smoke checks, jobs) are specified in `DESIGN-v1.md` and the
 agent docs (`site/public/docs/contract.md`, `runtime.md`).
 
@@ -111,8 +118,9 @@ env = { PUBLIC_ORIGIN = "https://hello.example.org" }
 secrets = ["API_TOKEN"]        # /etc/huta/secrets/<project>/<NAME>, set with `huta secret set`
 upstreams = ["vpn-exit"]       # names from huta.toml [upstreams.*]
 data = { size = "2g", backup = "hourly", concurrent = false }
-# also browse = "dirs" ("off" | "dirs" | "files") and warn = 85 (50..99): huta data du|ls and the
-# data warning (docs/PLAN-data-files.md); kept in the plan only when not at their default
+# also browse = "dirs" ("off" | "dirs" | "files"), warn = 85 (50..99) and maint = true: huta data
+# du|ls, the data warning and a box's rm/prune in cleanable dirs (docs/PLAN-data-files.md); kept
+# in the plan only when not at their default
 access_log = true
 logs = { days = 7, max = "200m", boxes = true, jobs = false }   # huta logs (the defaults)
 crashes = 11                   # Bugsink project id (huta crashes)
@@ -333,14 +341,15 @@ content.
 - **Crash:** a dead huta leaves the container and the snapshot; the next diag of the target
   removes both (`docker rm -f` by name, `rm -rf` of `.diag-*`).
 
-## A data volume's use (`datause.py`, `datafs.py`; docs/PLAN-data-files.md D1)
+## A data volume's use (`datause.py`, `datafs.py`; docs/PLAN-data-files.md D1, D2)
 
-Built: the warning, the status line and the read-only `du`/`ls`. Planned: `cleanable` and
-`huta data rm|prune` without a tap (D2), approved deletes with an undo copy (D3), `[[maint]]`
-(D4); a one-off command (D5) is deferred.
+Built: the warning, the status line and the read-only `du`/`ls` (D1); `cleanable` and `huta
+data rm|prune` without a tap (D2). Planned: approved deletes elsewhere with an undo copy (D3),
+`[[maint]]` (D4); a one-off command (D5) is deferred.
 
-- **Registry.** `data.browse` (`"off"`, `"dirs"` default, `"files"`) and `data.warn` (50..99,
-  default 85). `cfg` keeps a key in `t.data` only when it is not at its default, because
+- **Registry.** `data.browse` (`"off"`, `"dirs"` default, `"files"`), `data.warn` (50..99,
+  default 85) and `data.maint` (default true: boxes may rm/prune in cleanable directories;
+  stored only as `false`). `cfg` keeps a key in `t.data` only when it is not at its default, because
   `recipe.effective` spreads `t.data` into the plan: targets that don't set them plan exactly
   as before (goldens unchanged).
 - **Warning.** A step of `huta monitor tick` (`DU.warn_tick`), with or without `[monitoring]`,
@@ -357,8 +366,15 @@ Built: the warning, the status line and the read-only `du`/`ls`. Planned: `clean
 - **du/ls** (op `data`, actions `du` and `ls`; the host CLI's `huta data du|ls`). The project
   grant as for every op, then `browse` (the host CLI ignores it), `--depth` (default 2, at most
   3 with `"dirs"`, 4 with `"files"`), mounted, then the data lock `Store.acquire(<p>,
-  "_data-<t>", wait=0)` ("a data operation of p/t is running; try again"). D2–D4's mutations
-  will take the target lock first, then this one.
+  "_data-<t>", wait=0)` ("a data operation of p/t is running; try again"). Mutations (rm,
+  prune; D3–D4 later) take the target lock first, then this one. du passes the live release's
+  cleanable directories to the walker as marks: their subtrees are summed apart at any depth
+  ("in cleanable dirs (cache/, logs/): …"), and rows inside one get `[cleanable]`. A
+  whole-volume du that wasn't cut stores that sum, with the list, in `<state>/monitor/
+  data-cleanable.json` (own flock); the warning adds "in cleanable dirs: N GiB" from it when it
+  is at most a day old, the live release still declares the same list and no rm/prune ran
+  since (each removes the record). Without such a du the clause is left out: the warning never
+  walks a volume itself.
 - **The walker** (`datafs.walk`), in a forked child: closes every fd but its answer pipe
   (stdin/out/err to /dev/null), opens the mount point (`O_DIRECTORY|O_NOFOLLOW`, as root: its
   parent is root-only) and checks the fd's `st_dev` against the loop device's `st_rdev`
@@ -387,6 +403,76 @@ Built: the warning, the status line and the read-only `du`/`ls`. Planned: `clean
   first, so a child stuck on a frozen volume holds no lock of the parent (the warning's flock,
   the data lock). The warning goes through the volumes from a cursor kept in `data.json`, as
   the probe does, so slow volumes early in the list can't starve the rest of its 40 s.
+- **rm/prune** (D2; op `data`, actions `rm` with `paths` (1..100) and `prune` with `dir`,
+  `older_than` (`\d{1,7}[mhd]`, 1h..3650d on the host) and optional `glob` (≤ 64 characters, no
+  `/`; `fnmatch.fnmatchcase` on one name), both with `dry_run`; the host CLI's `huta data
+  rm|prune`). `datause.clean`: a box needs the project grant and `data.maint`; something live
+  (the list comes from the **live** release's parsed `app_toml`); and every path inside a
+  cleanable directory by whole components (`root_of`). One path outside refuses the whole
+  request before any lock or removal ("… is not in a cleanable directory of the live release
+  (cleanable: …); deletes elsewhere need the owner (planned: D3)"). The operator (host CLI) may
+  name any path in the volume; a path in a cleanable dir is handled the same as a box's. Then:
+  mounted and the loop device; the target lock (`wait=0`: "busy: a release, backup or job of
+  p/t is running; try again"), then `_data-<t>` (`wait=0`). Under both: refused while a phase
+  file (`recipe._phase_file`), an import marker or a held `data.publish_lock` of the target's
+  backup directory exists; the live release's list is read and every path checked **again**.
+  Then a start event, the child, an end event.
+- **The deleter** (`datafs.clean`), the walker's child and confinement (`_confine`, CPU limit
+  from its budget; `RLIMIT_FSIZE` 0 is kept: it writes nothing). Each item is `{base, rel}`:
+  `base` is a cleanable directory (or `[]`, the volume's top, for the operator), opened once
+  with `openat2` from the mount fd and kept; `rel` is resolved beneath that fd, never by a path
+  string from the top. rm with an empty `rel` empties the base and keeps it; otherwise the
+  entry `rel` names goes (a directory recursively). prune empties below `base/rel` what is a
+  regular file or symlink with an mtime older than the age (and matching the glob), then the
+  directories that ended up empty; the named directory itself stays. Entries are `lstat`ed,
+  directories opened with `openat2` (no symlinks, no other mount) one level at a time and
+  checked to be the inode lstat saw, other devices skipped; removal is `os.unlink(name,
+  dir_fd=)` / `os.rmdir(name, dir_fd=)` only. One fd per level (names are read, then the
+  listing closed), at most 200 levels. `lost+found` as the first component at the volume's top
+  is refused for every path, the operator's too (`datause._plan_items`, and again in the
+  child), skipped when the operator prunes the top, and refused in `cleanable` by `cfg`.
+  Requested paths are deduplicated and a path inside another requested one is dropped, so
+  nothing is walked or counted twice.
+- **Renames (a known limit).** The deleter keeps the chain of directories it opened below the
+  base (parent fd, name, `(dev, ino)`). Before each `unlink`/`rmdir` it checks, top down, that
+  each is still linked under its name in its parent (`fstatat`, no symlink followed); on a
+  mismatch that subtree is left alone (error kind `moved`). So a directory the app renames out
+  of a cleanable directory (built in `tmp/`, moved into `uploads/`) stops being emptied
+  through the fd it was opened by. What remains is the instant between that check and the
+  removal: the app must not move directories out of a cleanable directory. Files moved out
+  are safe, since unlink is by name in its parent. The base itself (the cleanable directory,
+  opened once) is not re-checked.
+- **Budgets.** Per call: 500 000 removals (the entries budget counts what is removed or would
+  be, not what is listed: an entry prune keeps costs only time) and 20 s for a box (it runs in
+  the serial pull intake, like du) or 120 s for the operator; the parent kills at the budget
+  plus 5 s. At most 1 000 000 names are listed per call (memory). A call cut by the entries
+  budget has removed something; a call cut by time goes on where it was as long as walking the
+  entries it keeps fits in the time. It answers counts (files, dirs), allocated bytes unlinked (a file
+  with other hard links counts as unlinked, not freed), paths not found, errors by kind
+  (`permission`, `symlink`, `not a directory`, `other filesystem`, `changed`, `not empty`,
+  `moved`, …), the cut, and `fstatvfs` of the mount before and after. `--dry-run` counts only
+  (hard links freed only when every name would go).
+- **Answer, events, notice.** The text gives the counts, bytes, the free-space change, errors
+  with a hint, "stopped at the budget …; run it again to go on" when cut, and "some deleted
+  files are still open by a running process …" when unlinked bytes exceed the free-space gain
+  by more than 2x and 64 MiB. Events `data-rm` / `data-prune`: `start` before the child, `end
+  (done|cut|timeout|refused)` after with counts, bytes and duration (a timeout: "totals
+  unknown; owner told"); directories named are the
+  cleanable roots (through the name gate), never the paths. A dry run records one `dry run`
+  event; a refusal one with its outcome only. The du figure for the warning is dropped before
+  the child starts. A box run that unlinked bytes sends the owner `🧹 box dev unlinked 3.1 GiB
+  in shop/prod cache/ (1 240 files, free space +3.0 GiB)` (`notify.send`; both numbers, since a
+  file still open keeps its blocks); a box run the parent killed sends `🧹 box dev cleaned in
+  shop/prod cache/: interrupted (timeout), totals unknown`. At most one per
+  target per 10 minutes: `<state>/monitor/data-clean.json` (own flock) keeps the last send and
+  the pending sums, written before the send; a run inside the window adds to the sums, and the
+  next run after it or the monitor tick (`flush_notices`, in `warn_tick`) sends them folded
+  (`… (1 300 files, free space +…, 3 runs)`). The operator's runs send none.
+- **Crash safety (D2).** rm and prune are idempotent: whatever a crash, kill or budget cut
+  leaves, the same command finishes (what is gone isn't found again; a missing path is no
+  error). No backup copy (the repo declared these disposable), no phase stage, no release
+  step: nothing for `reconcile` to resolve. A start event without an end event is the only
+  trace of an interrupted run.
 
 ## Monitoring (`monitor.py`)
 
@@ -708,8 +794,10 @@ huta watch <release>                     the release's watch window and why
 huta snapshot list|show|rm|sweep [id | project [target]]   data snapshots: records and their sweep
 huta snapshot prepare <project> <target> <name> | export <id> --out FILE|-   host-made snapshot, operator's copy
 huta data status|ensure|import|export <project> <target> [dir | path…]
-huta data du|ls <project> <target> [DIR] [--depth N]   what fills the volume (datause.py); rm,
-                                         prune, undo planned (docs/PLAN-data-files.md)
+huta data du|ls <project> <target> [DIR] [--depth N]   what fills the volume (datause.py)
+huta data rm <project> <target> PATH… [--dry-run]        remove anywhere in the volume, as the
+huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]   app's user
+                                         (undo and approved deletes: planned, docs/PLAN-data-files.md)
 huta backup <project> <target>           consistent copy + ship (the timer runs it)
 huta job list|run <project> <target> [name]
 huta units <project> <target>            rewrite job and backup timers from the live release
@@ -786,7 +874,11 @@ no control or bidi characters; redacted before it is stored)}, `snapshot-list` {
 target}, `snapshot-status` and `snapshot-rm` {project, target, snapshot_id (8 hex)};
 `snapshot-get` (push, a header line then the bytes) is *planned* (S4). `data` {project,
 target, action `du`|`ls`, optional dir (`datafs.check_rel`), optional depth (du, 1..4)};
-its actions `rm`, `prune`, `runs` and op `maint` are *planned* (docs/PLAN-data-files.md). A request id
+action `rm` {paths: 1..100 relative paths, not the top; optional dry_run} and `prune` {dir,
+older_than (`\d{1,7}[mhd]`), optional glob (≤ 64 characters, no `/` or control characters),
+optional dry_run}; a field of another action is refused. Its action `runs` and op `maint` are
+*planned* (docs/PLAN-data-files.md). A box's rm/prune runs inside the intake (one request at
+a time), at most 25 s (its 20 s budget; the operator's host CLI gets 120 s). A request id
 (16 hex) can be used **once**, across both transports; a retry needs a new id (the client makes
 one per call). Every answer is `{"v": 1, "id": <id or null if unparsable>, "ts": <unix>, "ok":
 ..., ...}`; the client refuses an answer whose id is not its request's. Who sent a request is

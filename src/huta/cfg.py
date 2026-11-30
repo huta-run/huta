@@ -1075,9 +1075,10 @@ def load_project(name: str, etc: Path = ETC) -> Project:
         data = t.get("data")
         if data is not None:
             if not isinstance(data, dict) \
-                    or set(data) - {"size", "backup", "concurrent", "browse", "warn"}:
+                    or set(data) - {"size", "backup", "concurrent", "browse", "warn", "maint"}:
                 raise ConfigError(f"{tw}: data = {{ size = \"2g\", backup = \"daily\", "
-                                  "concurrent = false, browse = \"dirs\", warn = 85 }")
+                                  "concurrent = false, browse = \"dirs\", warn = 85, "
+                                  "maint = true }")
             if not isinstance(data.get("concurrent", False), bool):
                 raise ConfigError(f"{tw}: data.concurrent must be true or false")
             nbytes = size_bytes(data.get("size", ""), f"{tw} data.size", 64 << 20, 512 << 30)
@@ -1092,16 +1093,21 @@ def load_project(name: str, etc: Path = ETC) -> Project:
             warn = data.get("warn", 85)
             if type(warn) is not int or not 50 <= warn <= 99:
                 raise ConfigError(f"{tw}: data.warn must be a whole percent, 50..99")
+            maint = data.get("maint", True)
+            if not isinstance(maint, bool):
+                raise ConfigError(f"{tw}: data.maint must be true or false")
             data = {"size": data["size"].lower(), "bytes": nbytes, "backup": backup,
                     "concurrent": bool(data.get("concurrent", False))}
             # Only a key away from its default is kept: the plan's `effective` holds this
             # table, and a target that doesn't use them must plan exactly as before (goldens).
-            # browse: what huta data du|ls may name for a box; warn: the data warning's percent
-            # (docs/PLAN-data-files.md).
+            # browse: what huta data du|ls may name for a box; warn: the data warning's percent;
+            # maint: whether a box may rm/prune in cleanable directories (docs/PLAN-data-files.md).
             if browse != "dirs":
                 data["browse"] = browse
             if warn != 85:
                 data["warn"] = warn
+            if not maint:
+                data["maint"] = False      # boxes may not rm/prune in cleanable dirs
         adopt = t.get("adopt", "")
         if adopt and (not isinstance(adopt, str)
                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.caddy", adopt)):
@@ -1378,9 +1384,17 @@ def parse_app_toml(text: str, project: str) -> dict:
     if "external" in d:
         d["external"] = _external_app(d["external"], imgs)
     st = d.get("state", {})
-    if not isinstance(st, dict) or set(st) - {"kind", "schema", "runs_on"}:
-        raise ConfigError(f"app.toml: [state] accepts kind, schema and runs_on, got {sorted(st)}")
+    if not isinstance(st, dict) or set(st) - {"kind", "schema", "runs_on", "cleanable"}:
+        raise ConfigError(f"app.toml: [state] accepts kind, schema, runs_on and cleanable, "
+                          f"got {sorted(st)}")
     _schema_cfg(st)
+    if "cleanable" in st:
+        if st_kind != "data":
+            raise ConfigError('app.toml: [state] cleanable needs kind = "data" (directories on '
+                              "the target's data volume)")
+        st["cleanable"] = _cleanable(st["cleanable"])
+        if not st["cleanable"]:
+            del st["cleanable"]         # [] is the same as none: nothing new in the plan
     if "migrate" in d:
         d["migrate"] = _migrate_cfg(d["migrate"], imgs, st)
     b = d.get("build", {})
@@ -1661,6 +1675,41 @@ def _monitor_app(v) -> dict:
             or len(set(env)) != len(env) or set(env) - set(MONITOR_ENV):
         raise ConfigError('app.toml: [monitor] env is a list of "sentry", "matomo"')
     return {"env": sorted(env)}
+
+
+CLEANABLE_PART = re.compile(r"[A-Za-z0-9._-]{1,64}")
+MAX_CLEANABLE = 20
+
+
+def _cleanable(v) -> list[str]:
+    """[state] cleanable: directories on the data volume a box may empty without a tap
+    (huta data rm|prune; docs/PLAN-data-files.md, D2). Each is relative to the data path and
+    ends in "/"; components [A-Za-z0-9._-]{1,64}, never ".", ".." or empty. Unique, and none
+    inside another, by whole components (cache/ doesn't cover cache-old/)."""
+    if not isinstance(v, list) or len(v) > MAX_CLEANABLE:
+        raise ConfigError(f"app.toml: [state] cleanable is a list of at most {MAX_CLEANABLE} "
+                          'directories like "cache/"')
+    out, parts = [], []
+    for x in v:
+        if not isinstance(x, str) or not x.endswith("/") or x.startswith("/") or len(x) > 1024:
+            raise ConfigError(f"app.toml: [state] cleanable: {x!r} must be a directory relative "
+                              'to the data path, ending in "/" (like "cache/")')
+        p = tuple(x[:-1].split("/"))
+        if p[0] == "lost+found":
+            raise ConfigError("app.toml: [state] cleanable: lost+found/ is the filesystem's own "
+                              "directory; huta data never touches it")
+        if any(c in (".", "..") or not CLEANABLE_PART.fullmatch(c) for c in p):
+            raise ConfigError(f"app.toml: [state] cleanable: {x!r}: each part is 1 to 64 of "
+                              "A-Z a-z 0-9 . _ -, and never . or ..")
+        if x in out:
+            raise ConfigError(f"app.toml: [state] cleanable lists {x!r} twice")
+        for y, q in zip(out, parts):
+            if p[:len(q)] == q or q[:len(p)] == p:
+                raise ConfigError(f"app.toml: [state] cleanable: {x!r} and {y!r} overlap "
+                                  "(one inside the other); keep the outer one")
+        out.append(x)
+        parts.append(p)
+    return out
 
 
 def _diag(items) -> list[dict]:

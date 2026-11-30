@@ -44,7 +44,14 @@ kernel (the socket peer's uid).
                                            data.browse = "files"; dir relative to the data
                                            path, omitted = the top; depth: du only, 1..4)
                        (docs/PLAN-data-files.md, D1: read-only, walked as the project's user
-                        and confined to the volume; rm, prune and maint are planned)
+                        and confined to the volume)
+  {"v": 1, "id": "...", "op": "data", "project": "hello", "target": "prod", "action": "rm",
+   "paths": ["cache/thumbs/", "tmp/x.part"] [, "dry_run": true]}
+  {"v": 1, "id": "...", "op": "data", "project": "hello", "target": "prod", "action": "prune",
+   "dir": "logs/", "older_than": "14d" [, "glob": "*.log", "dry_run": true]}
+                       (D2: only inside the live release's [state] cleanable directories and
+                        with the registry's data.maint; D3's deletes elsewhere and D4's maint
+                        are planned)
 
 Every answer carries "huta": the host's installed revision, so a client can tell it is outdated.
 """
@@ -80,7 +87,10 @@ FIELDS = {
     "env": {"project", "target", "action"},          # a target's box env (docs/PLAN-box-env.md)
     "data": {"project", "target", "action"},         # du|ls of the data volume (datause.py)
 }
-DATA_ACTIONS = {"du", "ls"}
+DATA_ACTIONS = {"du", "ls", "rm", "prune"}
+DATA_ONLY = {"du": {"dir", "depth"}, "ls": {"dir"}, "rm": {"paths", "dry_run"},
+             "prune": {"dir", "older_than", "glob", "dry_run"}}
+MAX_DATA_PATHS = 100
 ENV_ACTIONS = {"set": {"values"}, "rm": {"names"}, "discard": set(), "list": set(),
                "apply": set(), "check": {"batch"}}
 ENV_OPTIONAL = {"discard": {"names"}, "set": {"part"}}
@@ -90,7 +100,7 @@ OPTIONAL = {"submit": {"digest", "images"},  # push: the digest the box pushed; 
             "logs": {"since", "until", "grep", "tail", "slot", "release", "job", "component"},
             "egress-log": {"since", "until"}, "traffic": {"since", "until"},
             "crashes": {"since"}, "snapshot": {"reason"}, "env": {"values", "names", "batch", "part"},
-            "data": {"dir", "depth"}}
+            "data": {"dir", "depth", "paths", "older_than", "glob", "dry_run"}}
 WHEN = r"\d{1,6}[smhd]|\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?Z?"   # = logs.WHEN_PATTERN
 PUSH_ONLY = {"credentials"}
 ID = re.compile(r"[0-9a-f]{16}")
@@ -192,14 +202,34 @@ def _data(d: dict) -> None:
     from .datafs import DataFsError, check_rel
     if not isinstance(d["action"], str) or d["action"] not in DATA_ACTIONS:
         raise RequestError(f"data action must be one of {sorted(DATA_ACTIONS)}")
+    a = d["action"]
+    extra = sorted(set(d) & (OPTIONAL["data"] - DATA_ONLY[a]))
+    if extra:
+        raise RequestError(f"data {a} takes no {', '.join(extra)}")
     if "dir" in d:
         try:
             check_rel(d["dir"])
         except DataFsError as e:
             raise RequestError(f"bad dir: {e}") from None
-    if "depth" in d and (d["action"] != "du" or type(d["depth"]) is not int
-                         or not 1 <= d["depth"] <= 4):
+    if "depth" in d and (type(d["depth"]) is not int or not 1 <= d["depth"] <= 4):
         raise RequestError("depth is for du only, 1..4")
+    if a == "rm":
+        paths = d.get("paths")
+        if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_DATA_PATHS:
+            raise RequestError(f"data rm needs paths: a list of 1..{MAX_DATA_PATHS}")
+        for p in paths:
+            try:
+                if not check_rel(p):
+                    raise DataFsError("the top of the volume can't be removed")
+            except DataFsError as e:
+                raise RequestError(f"bad path: {e}") from None
+    if a == "prune":
+        if "dir" not in d or "older_than" not in d:
+            raise RequestError("data prune needs dir and older_than")
+        _str(d, "older_than", r"\d{1,7}[mhd]")
+        _str(d, "glob", r"[^/\x00-\x1f\x7f]{1,64}")
+    if "dry_run" in d and type(d["dry_run"]) is not bool:
+        raise RequestError("dry_run is true or false")
 
 
 ENV_VALUE = re.compile(r"[^\x00-\x1f\x7f]{1,%d}" % MAX_SECRET)
