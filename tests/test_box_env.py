@@ -303,7 +303,7 @@ class Staging(Base):
         self.assertEqual(sorted(self.stage({"NEW": "v1", "OLD": None})), ["NEW", "OLD"])
         self.assertEqual(self.edits(), {"NEW": "v1", "OLD": None})
         self.assertEqual(self.env(), {"OLD": VALUE})          # nothing live changed
-        rows = {n: s for n, s, _ in R.box_list(self.platform, "hello", "prod")}
+        rows = {n: s for n, s, _, _ in R.box_list(self.platform, "hello", "prod")}
         self.assertEqual(rows, {"NEW": "new, staged", "OLD": "live, removal staged"})
 
     def test_the_same_edit_again_changes_nothing(self):

@@ -333,7 +333,7 @@ huta env set     <project> <target> NAME [NAME…] [--apply]   # values on stdin
 huta env import  <project> <target> --from <env file> [NAME…] [--no-apply]   # every key, or the named ones
 huta env rm      <project> <target> NAME… [--apply]
 huta env discard <project> <target> [NAME…]                  # drop staged edits; live stays
-huta env list    <project> <target>                          # names: live / staged, when; never values
+huta env list    <project> <target>                          # names: live / staged, when, bytes; never values
 huta env apply   <project> <target>                          # plan the live release with the staged edits
 ```
 
@@ -359,6 +359,13 @@ the operator. A large import is checked whole first, then sent in parts; if a pa
 (what is already staged is skipped). `rm` only removes a live name (`discard` drops a staged
 edit). A plan made before more edits were staged still applies exactly what it listed; the
 rest waits for the next release.
+
+**When the target is full** (64 names or 128 KiB), `huta env list` shows each name's size
+and what the target uses, counting staged edits. To free room, `huta env rm` the names you no
+longer need: a staged removal counts as gone at once, so you can stage the new values
+right after and one apply takes both (`huta env rm myapp prod OLD_A OLD_B`, then
+`huta env set … --apply`). `huta env discard` drops staged edits you no longer want. Old values
+the host keeps for a while after a change (for redaction) don't count.
 
 ### `huta snapshot …`: a sanitized copy of a target's data
 
@@ -486,7 +493,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta secret import <project> NAME… --from <env file>` | copy named keys from an existing `.env` (without names: every secret the registry lists); drops staged values for those names |
 | `huta secret rm <project> <NAME>…` | remove secrets (live and staged) |
 | `huta secret discard <project> <NAME>…` | drop a value a box staged, keep the live one (a plan that listed it can no longer be approved) |
-| `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. The box side is `huta env` on dev |
+| `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged, its size, and what the target uses of its caps; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. The box side is `huta env` on dev |
 | `huta data status <project> <target>` | volume size, use, mount, last local and off-site backup |
 | `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |

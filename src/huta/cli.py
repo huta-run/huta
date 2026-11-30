@@ -1244,9 +1244,7 @@ def _env_request(platform, st, project, t, req: dict, transport: str, box: str) 
     action = req["action"]
     who = f"box {box} ({transport})"
     if action == "list":
-        rows = R.box_list(platform, project.name, t.name)
-        text = "\n".join(f"{n:<32} {s}, {time.strftime('%m-%d %H:%M', time.localtime(m))}"
-                         for n, s, m in rows) or "(no box env)"
+        text = R.box_list_text(platform, project.name, t.name)
         if not R.box_enabled(t):
             text = f"box env is off for {project.name}/{t.name} (box_env = false)\n" + text
         return {"ok": True, "text": text}
@@ -1907,13 +1905,9 @@ def cmd_env(a):
     platform, project, st = ctx(a.project)
     t = target_of(project, a.target)
     if a.action == "list":
-        rows = R.box_list(platform, project.name, t.name)
         if not R.box_enabled(t):
             say(f"box env is off for {project.name}/{t.name}")
-        for n, state, when in rows:
-            say(f"{n:<32} {state}, {time.strftime('%m-%d %H:%M', time.localtime(when))}")
-        if not rows:
-            say("(no box env)")
+        say(R.box_list_text(platform, project.name, t.name))
         return 0
     with st.lock(project.name, R.SECRETS_LOCK, wait=300):
         if a.action == "rm":

@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import stat
+import time
 from pathlib import Path
 
 from .cfg import ENV_NAME_RE, ConfigError, Platform, Project, Target, read_secret, size_bytes
@@ -577,13 +578,19 @@ def _box_pending(platform: Platform, project: Project, t: Target) -> dict[str, s
     return out
 
 
+BOX_FULL_HINT = ("; `huta env list` shows what each name takes; `huta env rm` stages removals "
+                 "(they free room at once and go live with the same release), `huta env "
+                 "discard` drops staged edits")
+
+
 def _box_caps(env: dict[str, str | None], where: str) -> None:
     env = {k: v for k, v in env.items() if v is not None}
     if len(env) > BOX_MAX_NAMES:
-        raise ConfigError(f"{where}: {len(env)} names, at most {BOX_MAX_NAMES}")
+        raise ConfigError(f"{where}: {len(env)} names, at most {BOX_MAX_NAMES}{BOX_FULL_HINT}")
     total = sum(len(v.encode()) for v in env.values())
     if total > BOX_MAX_BYTES:
-        raise ConfigError(f"{where}: {total} bytes of values, at most {BOX_MAX_BYTES}")
+        raise ConfigError(f"{where}: {total} bytes of values, at most {BOX_MAX_BYTES}"
+                          f"{BOX_FULL_HINT}")
 
 
 def box_stage(platform: Platform, project: Project, t: Target,
@@ -694,20 +701,37 @@ def box_remove_now(platform: Platform, project: str, target: str, names) -> list
     return out
 
 
-def box_list(platform: Platform, project: str, target: str) -> list[tuple[str, str, float]]:
-    """(name, state, mtime): state "live", "live, new value staged", "live, removal staged" or
-    "new, staged". No values."""
+def box_list(platform: Platform, project: str, target: str
+             ) -> list[tuple[str, str, float, int | None]]:
+    """(name, state, mtime, bytes): state "live", "live, new value staged", "live, removal
+    staged" or "new, staged"; bytes is what the name takes once the staged edits apply (None
+    for a staged removal), the length the box sent, never a value."""
     live, d = box_dir(platform, project, target), box_staged_dir(platform, project, target)
     rows = {}
     for n in box_live(platform, project, target):
-        rows[n] = ("live", (live / n).stat().st_mtime)
+        st = os.lstat(live / n)
+        rows[n] = ("live", st.st_mtime, st.st_size)
     for n in box_staged(platform, project, target):
-        p = d / n
-        removal = os.lstat(p).st_size == 0
+        st = os.lstat(d / n)
+        removal = st.st_size == 0
         state = ("live, removal staged" if removal else "live, new value staged") \
             if n in rows else "new, staged"
-        rows[n] = (state, p.stat().st_mtime)
-    return [(n, s, m) for n, (s, m) in sorted(rows.items())]
+        rows[n] = (state, st.st_mtime, None if removal else st.st_size)
+    return [(n, *row) for n, row in sorted(rows.items())]
+
+
+def box_list_text(platform: Platform, project: str, target: str) -> str:
+    """box_list for a person: a row per name and what the target uses of its caps once the
+    staged edits apply."""
+    rows = box_list(platform, project, target)
+    if not rows:
+        return "(no box env)"
+    out = [f"{n:<32} {s}, {time.strftime('%m-%d %H:%M', time.localtime(m))}"
+           + ("" if b is None else f", {b} B") for n, s, m, b in rows]
+    kept = [b for *_, b in rows if b is not None]
+    out.append(f"uses {len(kept)} of {BOX_MAX_NAMES} names, {sum(kept)} of {BOX_MAX_BYTES} "
+               "bytes (staged edits counted); retired values don't count")
+    return "\n".join(out)
 
 
 def box_claim(platform: Platform, project: str, target: str, rid: str,

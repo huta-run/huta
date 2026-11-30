@@ -909,7 +909,9 @@ operator secret.
   an operator secret file of the project. The operator's `huta secret set` refuses a name a box
   store holds.
 - **Values:** read exactly as stored (no strip: a password keeps its spaces), one line of
-  1..8192 characters, no control characters; at most 64 names and 128 KiB per target. Files
+  1..8192 characters, no control characters; at most 64 names and 128 KiB per target, counted after the staged edits (a
+  staged removal frees room at once; retired values don't count; `huta env list` shows sizes
+  and use, and a refusal says how to free room). Files
   root 0600, opened with `O_NOFOLLOW`; `secrets/<p>`, `.box` and `.box/<target>` must each be a
   real root-only directory (no link can swap in another project's tree).
 - **Fail closed** (`runtime.box_env`): a store that breaks a rule now (the registry took a name

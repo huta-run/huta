@@ -150,6 +150,24 @@ class Host(unittest.TestCase):
             self.ask("check", batch={f"V{i}": 1 for i in range(65)})
         self.assertEqual(R.box_staged(self.h.platform, "hello", "prod"), {})
 
+    def test_a_full_store_says_how_to_free_room(self):
+        d = R._box_root_dirs(self.h.platform, "hello", "prod").parent
+        for i in range(16):                                  # 16 × 8192: all 131072 bytes
+            (d / f"V{i:02d}").write_text("x" * 8192)
+            (d / f"V{i:02d}").chmod(0o600)
+        text = self.ask("list")["text"]
+        self.assertIn("V00", text)
+        self.assertIn("8192 B", text)
+        self.assertIn("uses 16 of 64 names, 131072 of 131072 bytes", text)
+        with self.assertRaisesRegex(ConfigError, "huta env rm"):
+            self.ask("set", values={"NEW": "v"})
+        self.ask("rm", names=["V00", "V01"])                 # a staged removal frees room now
+        self.ask("set", values={"NEW": "v"})
+        text = self.ask("list")["text"]
+        self.assertIn("uses 15 of 64 names, 114689 of 131072 bytes", text)
+        self.assertRegex(text, r"V00 +live, removal staged")
+        self.assertRegex(text, r"NEW +new, staged.*, 1 B")
+
     def test_a_part_may_pass_the_caps_for_a_moment(self):
         d = R._box_root_dirs(self.h.platform, "hello", "prod").parent
         for i in range(15):                                  # 15 × 8192 of 131072 bytes
