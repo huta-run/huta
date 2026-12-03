@@ -257,14 +257,14 @@ def _request(platform, st, project, t, name, who, box, transport) -> dict:
                 raise _refused("full", f"the data volume of {key} has {inodes:.0f} % of its "
                                f"inodes used ({s['ffree']} free) and maint {name} needs room "
                                "to write; remove files first (huta data rm|prune in cleanable "
-                               "directories) or ask the operator to grow data.size (a maint "
+                               "directories) or grow the volume (huta data grow; a maint "
                                'that only deletes can say room = "0")')
             if used > FULL and s["avail"] < room:
                 raise _refused("full", f"the data volume of {key} is {used:.0f} % full "
                                f"({_human(s['avail'])} free) and maint {name} needs "
                                f"{_human(room)} free (its room); free room first (huta data "
-                               "rm|prune in cleanable directories) or ask the operator to grow "
-                               "data.size")
+                               "rm|prune in cleanable directories) or grow the volume (huta "
+                               "data grow)")
             plan = {"name": name, "entry": m, "live": rel["id"], "sha": rel["sha"],
                     "box": box, "transport": transport, "who": who,
                     "before": {"used": s["used"], "avail": s["avail"], "size": s["size"]}}

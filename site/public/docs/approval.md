@@ -8,7 +8,8 @@ There are two ways for the owner to approve a plan, and both run the same checks
 - **one tap in Telegram** (available when the operator has turned the buttons on): **✅ Deploy**
   or **❌ Reject** on the release's message in the configured Telegram topic (**✅ Send** for a
   [data snapshot](#data-snapshots), **✅ Delete (copied aside first)** for a
-  [data delete](#data-deletes-outside-cleanable));
+  [data delete](#data-deletes-outside-cleanable), **✅ Grow** for a
+  [data volume growth](#growing-a-data-volume));
 - **the host's command line** (always works, and is the fallback):
   `sudo huta approve <release>` or `sudo huta reject <release>`.
 
@@ -214,6 +215,44 @@ HTML-escaped.
   the undo copy holds every matched file). A crash after the delete completed (while the site
   starts or the outcome is written) still ends `applied`, marked `(finished by reconcile)`.
   The unit checks the plan, the box and its transport once more before it stops the site.
+
+## Growing a data volume
+
+A box's (or the operator's) `huta data grow <project> <target> <size>`
+([A full data volume](data.md#11-the-volume-is-too-small-ask-to-grow-it)) becomes a plan of kind
+`data-grow`. One open grow plan per target, at most 3 requests per target in 24 hours. The
+history message is titled `💾 DATA GROW` and carries **✅ Grow** / **❌ Reject** (or
+`sudo huta approve <id>` / `sudo huta reject <id>`):
+
+```
+💾 DATA GROW shop → prod  ·  4c1d9e2a
+2 GiB → 12 GiB (cannot be shrunk later)
+used 1.8 of 2.0 GiB
+host disk: 252 GiB free, needs 22 GiB with the 10 GiB reserve
+asked by box dev (pull)
+the volume grows online: the site keeps running
+```
+
+"needs" is every huta volume on that disk full plus the host's reserve (`[disk] reserve`,
+10 GiB by default): what the disk must hold for this growth to be safe.
+
+- The plan expires after 30 minutes, as any plan.
+- Approval re-checks, under the target lock and the data lock: the registry's `data.grow` and
+  `data.grow_max`, the box's grant and transport, and the disk's room. If any fails, the plan
+  is `failed` with the reason and nothing changed.
+- Then, in the approving process (the button's approval unit, allowed 45 minutes; or `huta
+  approve` on the command line), the approved size is recorded on the host before anything
+  changes, and the image file, the loop device and the ext4 filesystem grow online; the
+  filesystem's new size is checked. The site keeps running. The message is edited to
+  `✅ applied — data volume grown to 12g` and the owner gets `💾 shop/prod data grown to 12 GiB`.
+- Interrupted (a restart, a crash), the next monitor tick or reconcile starts a recovery unit
+  for the target (up to 50 minutes), which finishes it and marks it `(finished after an
+  interruption)`. Any failure ends the plan `failed` with the reason; one after the size was
+  recorded says so, and the next release or `huta data ensure` completes it.
+
+A release that would grow the volume (the operator raised `data.size`) shows it in its plan:
+`💾 data volume grows 2 GiB → 6 GiB (cannot be shrunk later)`, and is refused at submit when
+the disk can't hold it.
 
 ## Maint commands in a release
 

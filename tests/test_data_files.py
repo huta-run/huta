@@ -444,6 +444,7 @@ class Warning(unittest.TestCase):
         self.stack = ExitStack()
         self.stack.enter_context(mock.patch.object(D, "mounted", lambda where: Path(where) == self.where))
         self.stack.enter_context(mock.patch.object(D, "max_size", lambda platform, t: 6 << 30))
+        self.stack.enter_context(mock.patch.object(D, "disks", lambda platform: []))   # R1: own tests
         self.use = {"size": 2 << 30, "used": 1 << 30, "avail": 1 << 30, "files": 1000, "ffree": 880}
         self.stack.enter_context(mock.patch.object(F, "statvfs", lambda *_a, **_k: dict(self.use)))
         self.st = self.h.store()
@@ -469,7 +470,7 @@ class Warning(unittest.TestCase):
         self.assertEqual(self.tick(), 1)
         text, state = self.sent[0]
         self.assertEqual(text, "💾 notes/prod data 91% used (1.8 of 2 GiB, inodes 12%); the host "
-                               "disk can grow it to 6 GiB (data.size, huta data ensure)")
+                               "disk can grow it to 6 GiB (huta data grow)")
         self.assertEqual(state["notes/prod"]["blocks"], [85])
         self.assertEqual(self.tick(), 0)                       # never twice
         self.use["used"] = int(1.95 * 2**30)

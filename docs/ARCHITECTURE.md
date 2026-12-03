@@ -131,8 +131,9 @@ data = { size = "2g", backup = "hourly", concurrent = false }
 # also browse = "dirs" ("off" | "dirs" | "files"), warn = 85 (50..99), maint = true, rm = true,
 # maint_per_day = 12 (1..100) and output = false: huta data du|ls, the data warning, a box's
 # rm/prune in cleanable dirs and [[maint]] runs, delete plans elsewhere, the day's maint cap and
-# whether a maint's output reaches the box (docs/PLAN-data-files.md); kept in the plan only
-# when not at their default
+# whether a maint's output reaches the box (docs/PLAN-data-files.md); grow = true and
+# grow_max = "64g" (64m..512g): huta data grow, a plan the owner approves
+# (docs/PLAN-data-grow.md); kept in the plan only when not at their default
 access_log = true
 logs = { days = 7, max = "200m", boxes = true, jobs = false }   # huta logs (the defaults)
 crashes = 11                   # Bugsink project id (huta crashes)
@@ -200,6 +201,8 @@ buttons = true                 # only once the relay plugin is installed
 [backup]                       # needed by targets with data (unless their backup = "off")
 dir = "/var/backups/huta"
 ship = ["/usr/local/sbin/huta-ship"]   # sends <dir>/<p>/<t>/current off the server; 75 = skipped
+[disk]                         # optional (docs/PLAN-data-grow.md)
+reserve = "10g"                # 1g..500g: free space kept beyond every huta image full
 [logs]                         # optional
 max_total = "2g"               # all targets' stored logs together; oldest hours go first
 syslog = false                 # true: also send each stored (redacted) line to syslog
@@ -269,7 +272,19 @@ that server.
   `huta-egress.service` (DynamicUser) reads it.
 - **data volume** per target: `/var/lib/huta/data/<p>/<t>.img` (ext4, sparse), a generated
   mount unit (`Before=docker.service`) at `/var/lib/huta/data/<p>/<t>/`; backups in
-  `[backup] dir`/`<p>/<t>/{current,previous}`.
+  `[backup] dir`/`<p>/<t>/{current,previous}`. Its size (`data.size_bytes`) is the larger of
+  the registry's `data.size` and `<p>/<t>.grow.json` beside the image (`{"bytes", "plan",
+  "at"}`, root 0600, written atomically by an approved `huta data grow`; huta never rewrites
+  the registry, and `ensure` removes the file once `data.size` is at or above it). `ensure`
+  creates, mounts and grows to that size; the grow steps (`data.grow_steps`: truncate the
+  image, `losetup -c`, `resize2fs`, each checked against what is there, never shrinking) are
+  shared with the approved growth. **Room** (`data.room(platform, path)`): free bytes
+  (`f_bavail`), the host's `[disk] reserve` (default 10 GiB) and what every huta image (data
+  volumes, snapshot scratch) **on the same filesystem** (by `st_dev`, each (dev, inode) once)
+  may still allocate. A volume is created or grown (`_check_room`), and a snapshot's scratch
+  made (`snapprep.room_check`), only if free ≥ the new bytes + that + the reserve, under the
+  host-wide admission lock ("Growing a volume" below); `max_size` is the same rule solved for
+  the size. resize2fs runs when the loop device is at least 1 MiB larger than ext4.
 - **timers** per target: `huta-job_<p>_<t>_<job>.{timer,service}` and
   `huta-backup_<p>_<t>.{timer,service}` in `/etc/systemd/system` (marker line; only huta's own
   names are touched).
@@ -378,7 +393,18 @@ data rm|prune` without a tap (D2); deletes elsewhere as an approved plan with an
   a crash can't repeat a notice. The notice is one plain Telegram message to the history chat
   and topic (`notify.send`: no buttons, sendMessage tried again only when the connection never
   opened), HTML-escaped, with the room the host disk has to grow the volume (`data.max_size`:
-  `_check_room`'s rule solved for the size). Without Telegram, only the event.
+  `_check_room`'s rule solved for the size, capped by `data.grow_max`; "(huta data grow)", or
+  "ask the operator" when the cap or `data.grow = false` is what stops it). Without Telegram,
+  only the event.
+- **Host-disk warning** (docs/PLAN-data-grow.md, R1). In the same step, before the volumes
+  (`DU._host_disk`): `data.disks` is the state dir's filesystem and the backup dir's when it is
+  another (its nearest existing parent). Per filesystem, two conditions: free < the reserve
+  (`🟥 host disk <path>: … under the … reserve …; huta grows no volume until then`) and free <
+  what the images may still allocate + the reserve (`⚠️ host disk <path>: … may still grow
+  into …`). One message per filesystem per condition, the fired conditions in `data.json`
+  under `host-disk` written before the event `host-disk` and the send; a condition re-arms when
+  it cleared by 1 GiB. Never deletes or stops anything. `huta status` (host, no project) prints
+  a `disk` line for each filesystem in either condition.
 - **du/ls** (op `data`, actions `du` and `ls`; the host CLI's `huta data du|ls`). The project
   grant as for every op, then `browse` (the host CLI ignores it), `--depth` (default 2, at most
   3 with `"dirs"`, 4 with `"files"`), mounted, then the data lock `Store.acquire(<p>,
@@ -495,6 +521,67 @@ data rm|prune` without a tap (D2); deletes elsewhere as an approved plan with an
   error). No backup copy (the repo declared these disposable), no phase stage, no release
   step: nothing for `reconcile` to resolve. A start event without an end event is the only
   trace of an interrupted run.
+
+### Growing a volume with the owner's tap (`datagrow.py`; docs/PLAN-data-grow.md R2, R3)
+
+- **Request** (op `data`, action `grow`, field `size` `\d{1,5}[mg]`; the host CLI's `huta data
+  grow`, who `host`). Refused (each with an `outcome`): no data; `data.grow = false`; a bad
+  size (64m..512g); a box no longer granted or reachable as it asked (`dataop.authorized`);
+  the image missing or not mounted; not larger than max(image, the size that counts), or less
+  than 64 MiB larger (`GROW_MIN_STEP`: ext4 grows by whole block groups); above
+  `min(data.grow_max, 512g)`; then under the data lock (`wait=0`): an open (`planned`,
+  unexpired, or `approved`) data-grow plan of the target (an expired one is superseded here);
+  3 or more data-grow plans of the target created in 24 h (any state); the disk (`data.room`:
+  free < to − what the image uses + the others' outstanding + the reserve). Then a plan of kind
+  `data-grow` (`from`, `to`, `size`, `who`, `box`, `transport`, the disk figures, the use),
+  event `data-grow-plan`, `tell` + `ask_owner` (✅ Grow, 30 minutes).
+- **Approve** (`cli._approve_plan` → `datagrow.approve`, under the target lock after
+  reconcile): the data lock (`wait=0`; busy: refused, the plan stays planned), planned →
+  approved, then `apply()`: (1) unless the grow file already records ≥ `to` (the growth is
+  committed), under the admission lock: the re-checks (`data.grow`, `grow_max`, the box),
+  `_check_room` and (2) `data.write_grow`, **before** any image change; any failure here
+  (refusal, the lock busy, an I/O error) → `failed` (`…; nothing changed`); (3)
+  `data.grow_steps`, online, outside the admission lock, then `data.fs_size` must be within
+  `FS_SLACK` (16 MiB) of `to`; any failure here, expected or not (an unexpected `dumpe2fs`
+  output included) → `failed` (`…; the approved size … is recorded, so the next huta data
+  ensure … finishes the growth`); (4) approved → applied, event `data-grow`, `notify.send`
+  `💾 <p>/<t> data grown to …`, the history message edited. It runs in the approving process:
+  `huta approve` on the CLI, or the Telegram press's transient approval unit
+  (`huta-approve-<id>`, `RuntimeMaxSec` 45 minutes for a data-grow plan, since resize2fs may
+  take 30). No phase: the site keeps running and no step leaves a state the release flow must
+  know about.
+- **Admission lock** (`data.admission`, `<state>/locks/_host--_admission.lock`, host-wide,
+  waits up to 120 s): held from a room check until the commitment it admitted is durable, so
+  two admissions on one disk can't both pass the check: an approved growth until its grow file
+  is written; `ensure` (a release, `huta data ensure`) until the image is made or truncated to
+  its size; a snapshot prepare until its scratch image is made. Lock order: the target lock,
+  then the data lock, then the admission lock; never held across `losetup` or `resize2fs`.
+  `data.room` counts each volume's commitment as max(its image size, its grow file) minus what
+  it has allocated, so a growth recorded but not yet truncated is counted too (the registry's
+  size is not: until `ensure` admits it, it isn't committed).
+- **Recovery.** An approved data-grow row whose process is gone is never finished inline (a
+  resize2fs may outlast the monitor tick's budget): `reconcile`'s generic approved-plan loop
+  (it holds the target lock) and the monitor tick's `datagrow.sweep` (target lock `wait=0`, so
+  an approval or recovery still running is left alone; an approved row of a target gone from
+  the registry fails) call `datagrow.settle_approved`, which starts the transient unit
+  `huta-datagrow_<p>_<t>` (`huta data run-op <id>` → `datagrow.run_unit`, `RuntimeMaxSec`
+  50 minutes: 10 for the lock waits, 2 for the admission lock, 30 for resize2fs, 8 of margin;
+  one per target: systemd refuses a second while it runs, and the next tick tries again). The
+  unit waits for the target lock and then the data lock under one 10-minute deadline, and if the
+  plan is still approved runs `apply()` again, which is idempotent (the grow file skips the
+  re-checks, each grow step looks at what is there), marked `(finished after an
+  interruption)`. A unit that dies leaves the row approved for the next tick. The sweep also
+  supersedes planned rows past 30 minutes. `tests/test_crash.py` `DataGrowCrash` kills an
+  approval after each step (approved, grow file, truncate, `losetup -c`, `resize2fs`, applied)
+  and checks the sweep's and reconcile's recovery unit each finish it, and kills the recovery
+  unit after each of its own steps.
+- **Views.** `huta data runs` ends with the target's 10 newest grow plans and their outcome
+  events; `huta data status` says `12g (grown by plan <id> on <date>; the registry says 2g)`.
+- **In a release** (R3): `cli.data_grow_line`, called by `plan_release` when the release mounts
+  data and the image exists: if the size that counts is larger than the image, `_check_room`
+  now (a refusal refuses the plan with ensure's message) and the change line `💾 data volume
+  grows A → B (cannot be shrunk later)`. Only in `changes` (so the plan is `infra`), never in
+  `effective`: goldens unchanged.
 
 ### Deletes outside cleanable (`dataop.py`, D3)
 
@@ -820,7 +907,13 @@ for unattended releases (`ready`, `blocks`, `--ack`). Job checks (milestone 3) a
   the watch row before the keyboard is posted. `notify.take_press` checks owner and chat before
   touching the database, then (`watch.take_button`, one transaction) spends the button whatever
   the outcome and marks the row `pressed` only on its own message, in time, not spent before.
-  `cmd_press` starts `huta rollback <p> <t> --press <release>` as a transient unit, which under
+  `cmd_press` starts `huta rollback <p> <t> --press <release>` as a transient unit
+  (`cli.rollback_unit_argv`; a ✅ press starts `huta approve <id> --via telegram` the same way,
+  `cli.approve_unit_argv`). Both are plain services, so `systemd-run` returns at once and the
+  press is answered; each is bounded by `RuntimeMaxSec` (`approve_minutes`: a release's worst
+  case, 30 min for a snapshot, 45 for a data grow, 6 h for restore/postgres, else 20; the
+  rollback +10), which systemd enforces on a running service (`TimeoutStartSec`, used before,
+  does not bound a simple service). The rollback unit, under
   the target and secrets locks refuses unless that episode is still live and the fixed release
   is still retired with its images on the host, else plans the rollback of exactly that release
   and records `action = rollback-planned:<id>`. Then the plan's message is posted, and the plan
@@ -905,8 +998,9 @@ stream, op `snapshot-get`; S4) and Postgres targets (a scratch server; S5).
   (`recipe.check_image`); a fresh needle set for the project (its live and all retired secret
   files, the host's own tokens, the canaries; never staged or temporary files; a missing,
   short or non-ASCII canary fails closed); the current backup generation hard-linked to `snaps/<id>` under
-  the publish lock (refused past `max_age`); a room check (volumes, other scratch images, this
-  scratch and its packed copy, the reserve; `data._check_room` counts scratch images too); a
+  the publish lock (refused past `max_age`); a room check (`data.room` of the work dir's
+  filesystem: volumes and other scratch images on it, this scratch and its packed copy, the
+  host's reserve); a
   sparse ext4 image of `scratch` bytes mounted `loop,nodev,nosuid,noexec` at `<work>/mnt`, with
   `mnt/out` (project uid, 0700) bound as `/snapshot`. Sanitize, then the repo's `check` with
   `/snapshot` read-only, each as `docker run` with the diag hardening (`--network none`, no
@@ -1009,6 +1103,11 @@ stream, op `snapshot-get`; S4) and Postgres targets (a scratch server; S5).
   op `maint`: never run again; before its container, failed; with the container started and no
   exit recorded, the container is killed and removed, needs-human, and the target is left
   stopped (its stopped marker, written before the outcome); with the exit recorded, applied.
+- An approved `huta data grow` writes the approved size (the grow file) before any image
+  change; every grow step checks what is there. `reconcile` and the monitor tick's sweep start
+  a recovery unit (`huta-datagrow_<p>_<t>`, at most 50 minutes) that runs the same steps again under
+  the target and data locks and ends the plan `applied` (or `failed` with the reason); any
+  later `ensure` grows to the recorded size too. No phase file.
 - `huta.db` carries its own version (`PRAGMA user_version`); migrations run forward, one
   transaction each, and a huta that finds a newer database refuses to run. `install.sh`
   refuses while a phase file, a running or approved release, or a held target lock exists.
@@ -1037,7 +1136,7 @@ huta import-dev <project> <ref>          import huta-build/<project>:<sha12> fro
 huta submit <project> <target> <sha> <image> [--image name=image …]
 huta show <release> | reject <release>
 huta approve <id> [--via cli|telegram] [--confirm-data-loss]   a release, or an edge, restore,
-                                         snapshot or data-rm plan; restore needs --confirm-data-loss on the CLI
+                                         snapshot, data-rm or data-grow plan; restore needs --confirm-data-loss on the CLI
 huta reject <id>                         also a snapshot plan (its files are removed)
 huta rollback <project> <target>         refused if that code can't run on the current schema
 huta restore <project> <target> --to <release>   plan: data back to a restore point (loses writes)
@@ -1062,7 +1161,8 @@ huta env list|rm|discard <project> <target> [NAME…]   a target's box env: rm i
                                           approved release; at once with box_env = false), discard drops staged edits
 huta monitor status|ensure <project> <target>   what is wired up (and the last probe) / make what is missing
 huta monitor tick                        probe public health, watch windows, ping checks, and (always)
-                                         the data warning (huta-monitor.timer)
+                                         the data and host-disk warnings, the delete, maint and
+                                         grow sweeps (huta-monitor.timer)
 huta watch <release>                     the release's watch window and why
 huta snapshot list|show|rm|sweep [id | project [target]]   data snapshots: records and their sweep
 huta snapshot prepare <project> <target> <name> | export <id> --out FILE|-   host-made snapshot, operator's copy
@@ -1070,12 +1170,14 @@ huta data status|ensure|import|export <project> <target> [dir | path…]
 huta data du|ls <project> <target> [DIR] [--depth N]   what fills the volume (datause.py)
 huta data rm <project> <target> PATH… [--dry-run]        remove anywhere in the volume, as the
 huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]   app's user
-huta data runs <project> <target>        delete plans outside cleanable, maint runs, outcomes
+huta data runs <project> <target>        delete plans outside cleanable, maint runs, grow plans, outcomes
+huta data grow <project> <target> <size> a data-grow plan the owner approves (grown online)
 huta data undo <id>                      put an approved delete's files back, or the volume
                                          as it was before a maint run (7 days)
 huta data result <id>                    a maint run's outcome and output (kept 24 h)
 huta maint <project> <target> [NAME]     the live release's [[maint]]; NAME: run one
-huta data run-op <id> [--finish]         hidden: an approved delete's unit (and its ExecStopPost)
+huta data run-op <id> [--finish]         hidden: an approved delete's unit (and its ExecStopPost), a maint
+                                         run's, or an interrupted grow plan's recovery unit
 huta backup <project> <target>           consistent copy + ship (the timer runs it)
 huta job list|run <project> <target> [name]
 huta units <project> <target>            rewrite job and backup timers from the live release

@@ -813,17 +813,67 @@ def warn_text(platform: Platform, t: Target, s: dict, cleanable_bytes: int | Non
     known_cleanable's figure, or None to leave that clause out."""
     b, i = F.use(s)
     grow = D.max_size(platform, t)
+    # The same basis as the request (datagrow.request): the image or the committed size, not
+    # the filesystem's capacity, so the figure is never one huta data grow would refuse.
+    step = D.committed_size(platform, t) + D.GROW_MIN_STEP
     if grow is None:
         room = ""
-    elif grow > s["size"] + (64 << 20):
-        room = f"; the host disk can grow it to {gib(grow)} GiB (data.size, huta data ensure)"
-    else:
+    elif grow < step:
         room = "; the host disk has no room to grow it"
+    elif not D.grow_on(t):
+        room = (f"; the host disk has room to grow it to {gib(grow)} GiB (huta data grow is "
+                "off for it: ask the operator)")
+    elif (top := min(grow, D.grow_limit(t))) >= step:
+        room = f"; the host disk can grow it to {gib(top)} GiB (huta data grow)"
+    else:
+        room = (f"; the host disk has room to grow it to {gib(grow)} GiB, above data.grow_max "
+                f"({gib(D.grow_limit(t))} GiB): ask the operator")
     clean = (f"; in cleanable dirs: {gib(cleanable_bytes)} GiB (huta data rm|prune)"
              if cleanable_bytes else "")
     text = (f"💾 {t.project}/{t.name} data {b:.0f}% used ({gib(s['used'])} of {gib(s['size'])} GiB, "
             f"inodes {i:.0f}%){clean}{room}")
     return html.escape(text, quote=False)
+
+
+DISK_SLACK = 1 << 30           # a host-disk condition re-arms once it cleared by this much
+
+
+def _host_disk(platform: Platform, st, state: dict, path: Path, log) -> int:
+    """The host-disk warning (docs/PLAN-data-grow.md, R1): the state dir's filesystem, and the
+    backup dir's when it is another one. One message per filesystem per condition (free under
+    the reserve; free under what the images may still allocate plus the reserve), re-armed when
+    it clears with DISK_SLACK to spare. Recorded before the send (at most once). Never deletes
+    or stops anything. Returns the number of messages sent."""
+    from . import monitor as M
+    from . import notify as N
+    old = state.get("host-disk") if isinstance(state.get("host-disk"), dict) else {}
+    now: dict = {}
+    sent = 0
+    for r in D.disks(platform):
+        key = str(r.path)
+        rec = old.get(key) if isinstance(old.get(key), dict) else {}
+        fired = {c for c in ("low", "over") if rec.get(c) is True}
+        # Still fired until it cleared with slack; fires when it holds and wasn't fired.
+        if "low" in fired and r.free >= r.reserve + DISK_SLACK:
+            fired.discard("low")
+        if "over" in fired and r.free >= r.outstanding + r.reserve + DISK_SLACK:
+            fired.discard("over")
+        cond = "low" if r.low() else "over" if r.over() else None
+        new = cond if cond and cond not in fired else None
+        if cond:
+            fired.add(cond)
+        now[key] = {c: True for c in sorted(fired)}
+        if new is None:
+            continue
+        state["host-disk"] = {**old, **now}
+        M._write_json(path, state)
+        st.event("host-disk", f"{r.path}: {new}: {r.free} bytes free, images may still "
+                 f"allocate {r.outstanding}, reserve {r.reserve}")
+        if N.send(platform, st, html.escape(D.disk_text(r) or "", quote=False)):
+            sent += 1
+        log(f"host disk {r.path}: {new}")
+    state["host-disk"] = now
+    return sent
 
 
 def warn_tick(platform: Platform, registry: dict, st, log=lambda _m: None) -> int:
@@ -869,6 +919,11 @@ def _warn_tick(platform, registry, st, path: Path, log) -> int:
     if todo:
         k = cursor % len(todo)
         todo = todo[k:] + todo[:k]
+    try:
+        sent += _host_disk(platform, st, state, path, log)
+    except Exception as e:  # noqa: BLE001
+        log(f"host disk warning: {type(e).__name__}")
+    names.add("host-disk")
     done = 0
     for project, t in todo:
         key = f"{project.name}/{t.name}"

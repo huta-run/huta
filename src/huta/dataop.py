@@ -519,6 +519,9 @@ def run_op(platform: Platform, registry: dict, st, pid: str, log, finish: bool =
     if row is not None and row["kind"] == "maint":
         from . import maint as M            # a [[maint]] run's unit (D4)
         return M.run_unit(platform, registry, st, pid, log, finish=finish)
+    if row is not None and row["kind"] == "data-grow" and not finish:
+        from . import datagrow as DG        # an interrupted growth's recovery unit
+        return DG.run_unit(platform, registry, st, pid, log)
     if row is None or row["kind"] != KIND:
         raise ConfigError(f"no data delete plan {pid}")
     project = registry[row["project"]]
@@ -1018,6 +1021,8 @@ def runs_text(platform: Platform, st, project: Project, t: Target) -> str:
         lines.append("(none)")
     from . import maint as M
     lines += [""] + M.runs_lines(platform, st, project, t)
+    from . import datagrow as DG
+    lines += [""] + DG.runs_lines(st, project, t)
     return DU._fit("\n".join(lines))
 
 

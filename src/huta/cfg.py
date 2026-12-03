@@ -210,6 +210,9 @@ class Platform:
     postgres_images: dict = field(default_factory=dict)   # [postgres.images] version -> ref@digest
     wrangler_image: str = ""                      # [external] wrangler: the publisher, by digest
     monitoring: dict = field(default_factory=dict)   # [monitoring] (PLAN-monitoring); {} = off
+    # [disk] reserve: free space huta keeps on a disk beyond every huta image there full
+    # (docs/PLAN-data-grow.md, R1): releases' images, build cache, logs, OS updates, backups.
+    disk_reserve: int = 10 << 30
 
     def secret(self, name: str) -> str:
         return read_secret(self.secrets_dir / "_platform" / name)
@@ -414,7 +417,20 @@ def load_platform(etc: Path = ETC) -> Platform:
         postgres_images=_postgres_images(d.get("postgres", {})),
         wrangler_image=_wrangler(d.get("external", {})),
         monitoring=_monitoring_cfg(d.get("monitoring"), bool(d.get("crashes"))),
+        disk_reserve=_disk_cfg(d.get("disk", {})),
     )
+
+
+DISK_RESERVE = 10 << 30
+
+
+def _disk_cfg(v) -> int:
+    """[disk] reserve = "10g": a size, 1g..500g (docs/PLAN-data-grow.md, R1)."""
+    if not isinstance(v, dict) or set(v) - {"reserve"}:
+        raise ConfigError("[disk] accepts reserve")
+    if "reserve" not in v:
+        return DISK_RESERVE
+    return size_bytes(v["reserve"], "[disk] reserve", 1 << 30, 500 << 30)
 
 
 MONITOR_KINDS = ("uptime", "jobs", "errors", "analytics")
@@ -1076,11 +1092,11 @@ def load_project(name: str, etc: Path = ETC) -> Project:
         if data is not None:
             if not isinstance(data, dict) \
                     or set(data) - {"size", "backup", "concurrent", "browse", "warn", "maint",
-                                    "rm", "maint_per_day", "output"}:
+                                    "rm", "maint_per_day", "output", "grow", "grow_max"}:
                 raise ConfigError(f"{tw}: data = {{ size = \"2g\", backup = \"daily\", "
                                   "concurrent = false, browse = \"dirs\", warn = 85, "
                                   "maint = true, rm = true, maint_per_day = 12, "
-                                  "output = false }")
+                                  "output = false, grow = true, grow_max = \"64g\" }")
             if not isinstance(data.get("concurrent", False), bool):
                 raise ConfigError(f"{tw}: data.concurrent must be true or false")
             nbytes = size_bytes(data.get("size", ""), f"{tw} data.size", 64 << 20, 512 << 30)
@@ -1107,6 +1123,11 @@ def load_project(name: str, etc: Path = ETC) -> Project:
             output = data.get("output", False)
             if not isinstance(output, bool):
                 raise ConfigError(f"{tw}: data.output must be true or false")
+            grow = data.get("grow", True)
+            if not isinstance(grow, bool):
+                raise ConfigError(f"{tw}: data.grow must be true or false")
+            grow_max = size_bytes(data.get("grow_max", "64g"), f"{tw} data.grow_max", 64 << 20,
+                                  512 << 30)
             data = {"size": data["size"].lower(), "bytes": nbytes, "backup": backup,
                     "concurrent": bool(data.get("concurrent", False))}
             # Only a key away from its default is kept: the plan's `effective` holds this
@@ -1128,6 +1149,12 @@ def load_project(name: str, etc: Path = ETC) -> Project:
                 data["maint_per_day"] = per_day
             if output:
                 data["output"] = True
+            # Growing with the owner's tap (docs/PLAN-data-grow.md, R2): whether a box (or the
+            # operator) may ask with huta data grow, and the largest size it may ask for.
+            if not grow:
+                data["grow"] = False
+            if grow_max != 64 << 30:
+                data["grow_max"] = grow_max
         adopt = t.get("adopt", "")
         if adopt and (not isinstance(adopt, str)
                       or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.caddy", adopt)):

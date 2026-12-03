@@ -110,6 +110,10 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
   the app's logic (compress, `VACUUM`), not for reading data: print counts, not records. A run
   cut off at its timeout leaves the site **stopped** for the owner: keep maint commands short,
   idempotent and safe to kill;
+- `huta data grow <project> <target> <size>`: asks the owner to grow the data volume (one tap,
+  grown online, never shrunk), where the operator allows it (`data.grow`, up to
+  `data.grow_max`), only while the host disk keeps its reserve. Ask for real growth only, after
+  `huta data du` showed it isn't leftovers, and tell the owner why and how fast it grows;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
   `huta logs` and `huta crashes` with that name;
 - `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
@@ -167,6 +171,9 @@ Ask the human, and stop, when:
   back (`huta rollback`), because the data was already written by the new release;
 - a DNS record or certificate is missing (`huta edge` is the operator's step);
 - a plan expired or was superseded more than once (something is changing prod in between);
+- the data volume needs more than `huta data grow` may ask for (`data.grow_max`, the host
+  disk's room), or a grow plan ended `failed`: give the owner the `du` figures and the size you
+  need;
 - a `huta maint` run ended `needs-human`: the site is stopped. Tell the owner what the command
   does and how far it got, and whether keeping its work (`huta start`) is safe or the copy
   should go back (`huta data undo <id>`). Don't run maint again meanwhile.

@@ -186,6 +186,8 @@ does not exist yet.
 - [x] The repo's own maintenance code on the live data volume (`[[maint]]`, `huta maint`): no
   tap (the owner approved the command with the release), the site stopped meanwhile, a copy
   pinned first, no network or secrets
+- [x] Growing a data volume with one tap (`huta data grow`): online, never shrunk, only while
+  the host disk keeps its reserve; the owner told when a host disk runs low
 - [x] Caddy as the edge with generated vhosts, Cloudflare Origin CA certificates, per-host SSL
   rules
 - [x] Crash recovery with `huta reconcile`; rollback as an approved plan

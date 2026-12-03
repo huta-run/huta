@@ -268,6 +268,8 @@ huta doesn't manage and that serves the target's hosts today.
 - `/tmp` size: `limits.tmp` (default 16m, at most 4g).
 - Images that declare `VOLUME` are refused (Docker would attach unbounded writable storage).
 - Creating or growing a volume needs the disk to hold it full plus a 20 GiB reserve.
+  (Replaced by docs/PLAN-data-grow.md R1: the reserve is the host's `[disk] reserve`, 10 GiB by
+  default, and only images on the same filesystem count.)
 
 ## 8. Plans
 

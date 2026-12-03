@@ -138,14 +138,24 @@ on outside services.
 ## Data
 
 With `state.kind = "data"` and `components.<c>.data = "/data"`, the target has its own
-filesystem of a fixed size (the operator's `data.size`), mounted read-write at that path in the
-components that name it and in every job that runs in one of them.
+filesystem of a fixed size, mounted read-write at that path in the components that name it and
+in every job that runs in one of them.
+
+**Its size.** The operator sets it when the project is onboarded: `data.size` in the host
+registry. Small sites usually get 1–2 GiB. The repo can't set or change it. If your project
+expects more (uploads, a growing database, media), say so in the server request you send the
+operator at onboarding: the size you need at first and how fast it grows ([Start
+here](start.md)). Later, when the data really grows, a dev box asks the owner to grow it with
+`huta data grow <project> <target> <size>`: one tap in Telegram, grown online while the site
+runs, never shrunk ([A full data volume](data.md#11-the-volume-is-too-small-ask-to-grow-it)).
+The host grows a volume only while its disk could hold every volume full plus a reserve
+(10 GiB by default) for releases, logs and backups.
 
 - It is owned by the project uid, mode 0700. It contains an empty `lost+found` (root's, leave it).
 - When it is full, writes fail with "no space left". The owner gets a Telegram warning at the
   registry's `data.warn` (default 85 %) of blocks or inodes, and again at 95 and 99 %.
-  `huta status` shows the use; `huta data du` and `huta data ls` show what fills it. The
-  operator can grow it (never shrink); the next release or `huta data ensure` applies it.
+  `huta status` shows the use; `huta data du` and `huta data ls` show what fills it;
+  `huta data grow` asks the owner for a larger volume (never smaller).
   [A full data volume](data.md) says what to do, step by step.
 - Nothing else is writable except `/tmp` (tmpfs, lost on restart).
 

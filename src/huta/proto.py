@@ -55,7 +55,11 @@ kernel (the socket peer's uid).
                         with its id ("plan"); a request mixing both is refused)
   {"v": 1, "id": "...", "op": "data", "project": "hello", "target": "prod", "action": "runs"}
                        (D3: the target's delete plans and their outcomes, newest first, and the
-                        recent rm/prune events; D4: and its maint runs)
+                        recent rm/prune events; D4: and its maint runs; and its grow plans)
+  {"v": 1, "id": "...", "op": "data", "project": "hello", "target": "prod", "action": "grow",
+   "size": "12g"}
+                       (docs/PLAN-data-grow.md: a plan the owner approves to grow the volume to
+                        that size, answered with its id ("plan"); grown online on approval)
   {"v": 1, "id": "...", "op": "maint", "project": "hello", "target": "prod"
    [, "maint": "<name>" | , "run": "<8 hex>"]}
                        (D4: without either, the live release's [[maint]] and recent runs; with
@@ -98,9 +102,9 @@ FIELDS = {
     "data": {"project", "target", "action"},         # du|ls of the data volume (datause.py)
     "maint": {"project", "target"},                  # [[maint]] of the live release (maint.py)
 }
-DATA_ACTIONS = {"du", "ls", "rm", "prune", "runs"}
+DATA_ACTIONS = {"du", "ls", "rm", "prune", "runs", "grow"}
 DATA_ONLY = {"du": {"dir", "depth"}, "ls": {"dir"}, "rm": {"paths", "dry_run"},
-             "prune": {"dir", "older_than", "glob", "dry_run"}, "runs": set()}
+             "prune": {"dir", "older_than", "glob", "dry_run"}, "runs": set(), "grow": {"size"}}
 MAX_DATA_PATHS = 100
 ENV_ACTIONS = {"set": {"values"}, "rm": {"names"}, "discard": set(), "list": set(),
                "apply": set(), "check": {"batch"}}
@@ -111,7 +115,7 @@ OPTIONAL = {"submit": {"digest", "images"},  # push: the digest the box pushed; 
             "logs": {"since", "until", "grep", "tail", "slot", "release", "job", "component"},
             "egress-log": {"since", "until"}, "traffic": {"since", "until"},
             "crashes": {"since"}, "snapshot": {"reason"}, "env": {"values", "names", "batch", "part"},
-            "data": {"dir", "depth", "paths", "older_than", "glob", "dry_run"},
+            "data": {"dir", "depth", "paths", "older_than", "glob", "dry_run", "size"},
             "maint": {"maint", "run"}}
 WHEN = r"\d{1,6}[smhd]|\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d)?)?Z?"   # = logs.WHEN_PATTERN
 PUSH_ONLY = {"credentials"}
@@ -244,6 +248,10 @@ def _data(d: dict) -> None:
             raise RequestError("data prune needs dir and older_than")
         _str(d, "older_than", r"\d{1,7}[mhd]")
         _str(d, "glob", r"[^/\x00-\x1f\x7f]{1,64}")
+    if a == "grow":
+        if "size" not in d:
+            raise RequestError("data grow needs size")
+        _str(d, "size", r"\d{1,5}[mgMG]")
     if "dry_run" in d and type(d["dry_run"]) is not bool:
         raise RequestError("dry_run is true or false")
 

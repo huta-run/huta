@@ -124,6 +124,10 @@ releases. If the project needs one of those, tell the human.
    ```
 5. **If the project or target is new on the host,** write the registry request for the
    operator (exact file in [contract.md](contract.md#host-side-registry-the-operator-writes-this)).
+   A target with a data volume says what it needs from the server: the size at first
+   (`data.size`; small sites usually get 1–2 GiB) and how fast the data grows (uploads, a
+   database, media). Later growth goes through `huta data grow`, one tap by the owner
+   ([data.md](data.md#11-the-volume-is-too-small-ask-to-grow-it)).
    You cannot install it. Wait until the operator confirms it is installed and the edge is set
    up (`huta edge`).
 6. **Commit everything that should ship.** `huta pack` refuses uncommitted changes to tracked

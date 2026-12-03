@@ -333,22 +333,16 @@ def _fsync_dir(d: Path) -> None:
 # ------------------------------------------------------------------ room
 
 def room_check(platform: Platform, t: Target) -> None:
-    """Sparse images reserve nothing: refuse unless the disk can hold every huta volume and
-    every other snapshot's scratch full, this scratch and its packed copy, and the reserve."""
-    from .data import RESERVE
-    outstanding = 0
-    for img in [*(platform.state_dir / "data").glob("*/*.img"),
-                *SN.work_root(platform).glob("*/*/*/scratch.img")]:
-        if img.is_file() and not img.is_symlink():
-            s = img.stat()
-            outstanding += max(0, s.st_size - s.st_blocks * 512)
+    """Sparse images reserve nothing: refuse unless the disk can hold every huta image on it
+    full (volumes and every other snapshot's scratch), this scratch and its packed copy, and
+    the host's reserve (data.room: one rule, docs/PLAN-data-grow.md R1)."""
+    from .data import room
     root = SN.work_root(platform)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    v = os.statvfs(root)
-    free = v.f_bavail * v.f_frsize
-    need = t.snapshot["scratch"] + t.snapshot["max"] + outstanding + RESERVE
-    if free < need:
-        raise Refused("no-room", f"{free >> 30} GiB free, {need >> 30} GiB needed")
+    r = room(platform, root)
+    need = r.need(t.snapshot["scratch"] + t.snapshot["max"])
+    if r.free < need:
+        raise Refused("no-room", f"{r.free >> 30} GiB free, {need >> 30} GiB needed")
 
 
 # ------------------------------------------------------------------ the containers
@@ -554,19 +548,26 @@ def _prepare(platform: Platform, st, project: Project, t: Target, row, log) -> d
         os.rename(tmp, inp)
     _step("input pinned")
     # 3. Scratch: a sparse ext4 image, loop-mounted nodev,nosuid,noexec; out/ is /snapshot.
-    room_check(platform, t)
-    w = SN.work_dir(platform, project.name, t.name, sid)
-    for p in (SN.work_root(platform), w.parent.parent, w.parent):
-        p.mkdir(mode=0o700, exist_ok=True)
-    SN._no_links(w, SN.work_root(platform))
-    w.mkdir(mode=0o700, exist_ok=True)
-    img, mnt = w / "scratch.img", w / "mnt"
-    if not img.exists():
-        f = os.open(img, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            os.ftruncate(f, t.snapshot["scratch"])
-        finally:
-            os.close(f)
+    # The room check and the scratch image it admits under the host-wide admission lock
+    # (data.admission), so a volume's growth can't spend the same room meanwhile.
+    from .data import DataError, admission
+    try:
+        with admission(platform):
+            room_check(platform, t)
+            w = SN.work_dir(platform, project.name, t.name, sid)
+            for p in (SN.work_root(platform), w.parent.parent, w.parent):
+                p.mkdir(mode=0o700, exist_ok=True)
+            SN._no_links(w, SN.work_root(platform))
+            w.mkdir(mode=0o700, exist_ok=True)
+            img, mnt = w / "scratch.img", w / "mnt"
+            if not img.exists():
+                f = os.open(img, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                try:
+                    os.ftruncate(f, t.snapshot["scratch"])
+                finally:
+                    os.close(f)
+    except DataError as e:
+        raise Refused("no-room", str(e)) from None
     _step("scratch image")
     _sh(["mkfs.ext4", "-q", "-F", "-m", "0", "-L", f"huta-snap-{sid}"[:16], str(img)],
         timeout=600)

@@ -754,6 +754,12 @@ def _reconcile(platform: Platform, st: S.Store, project: Project, t: Target, log
             from . import dataop as DO
             DO.settle_approved(platform, st, project, t, p["id"], log)
             continue
+        if p["kind"] == "data-grow":
+            # huta data grow (docs/PLAN-data-grow.md, R2): finished now, under the data lock
+            # (idempotent: the grow file, then the grow steps), applied or failed.
+            from . import datagrow as DG
+            DG.settle_approved(platform, st, project, t, p["id"], log)
+            continue
         if p["kind"] == "maint":
             # A [[maint]] run (docs/PLAN-data-files.md, D4): left to its unit while it holds
             # the run lock; else it never got as far as its phase, so nothing ran.

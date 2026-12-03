@@ -16,7 +16,8 @@
   huta data du|ls <project> <target> [DIR] [--depth N]   what fills the data volume
   huta data rm <project> <target> PATH… [--dry-run]       remove in the volume (as the app's user)
   huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]
-  huta data runs <project> <target>            delete plans and maint runs, their outcomes
+  huta data runs <project> <target>            delete plans, maint runs and grow plans
+  huta data grow <project> <target> <size>     ask the owner to grow the volume (one tap)
   huta data undo <id>                          put an approved delete's files back, or the
                                                volume as it was before a maint run (7 days)
   huta data result <id>                        a maint run's outcome and output (24 h)
@@ -241,6 +242,10 @@ def _approve_plan(platform, registry, st, pid: str, via: str, confirmed: bool = 
             # docs/PLAN-data-files.md D3: re-checked here, then its own unit does the work.
             from . import dataop as DO
             return DO.approve(platform, st, project, t, pid, plan, via, say)
+        if r["kind"] == "data-grow":
+            # docs/PLAN-data-grow.md R2: re-checked, the size recorded, then grown online.
+            from . import datagrow as DG
+            return DG.approve(platform, st, project, t, pid, plan, via, say)
         if r["kind"] != "edge":
             raise ConfigError(f"plan {pid}: kind {r['kind']!r} is not handled by this huta")
         cf = Cloudflare(platform)
@@ -327,6 +332,31 @@ def cleanable_line(old: list, new: list) -> str | None:
     return ("🧹 cleanable: " + " ".join([f"+{x}" for x in added] + [f"−{x}" for x in gone])
             + ("; a box may empty these directories of the live volume at any time, without a "
                "tap (huta data rm|prune)" if added else ""))
+
+
+def data_grow_line(platform, t, app: dict) -> str | None:
+    """The 💾 line when this release's ensure would grow the volume (docs/PLAN-data-grow.md,
+    R3): the size that counts (the registry's data.size, or a size the owner approved) is larger
+    than the image. The room is checked now, so a growth the disk can't hold is refused before
+    anyone approves it. In the change lines only, never in `effective`."""
+    if not t.data or not (R.data_mount(app) or any(c.get("data")
+                                                    for c in app["components"].values())):
+        return None
+    from . import data as D
+    img, _where = R.data_paths(platform, t)
+    try:
+        have = img.stat().st_size
+    except FileNotFoundError:
+        return None                      # made by the first release: ensure checks its room
+    want = D.size_bytes(platform, t)
+    if want <= have:
+        return None
+    try:
+        D._check_room(platform, want, img)
+    except DataError as e:
+        raise ConfigError(str(e)) from None
+    return (f"💾 data volume grows {D.gib_text(have)} → {D.gib_text(want)} (cannot be shrunk "
+            "later)")
 
 
 def plan_release(platform, project, st, t, sha, image_id, tag, gh, note="", images=None) -> str:
@@ -435,6 +465,9 @@ def plan_release(platform, project, st, t, sha, image_id, tag, gh, note="", imag
             changes.append("changed: " + (", ".join(diff) if diff else "runtime config"))
     changes += snapshot_lines((json.loads(live_rel["plan"]).get("effective") or {})
                               .get("snapshot", []) if live_rel else [], eff.get("snapshot", []))
+    line = data_grow_line(platform, t, app)
+    if line:
+        changes.append(line)
     from .datause import cleanable
     line = cleanable_line(cleanable(json.loads(live_rel["app_toml"])) if live_rel else [],
                           cleanable(app))
@@ -1489,6 +1522,12 @@ def handle_request(platform, registry, st, req: dict, transport: str, box: str) 
             if not t.data:
                 raise ConfigError(f"{project.name}/{t.name} has no data volume")
             return {"ok": True, "text": DO.runs_text(platform, st, project, t)}
+        if req["action"] == "grow":
+            # docs/PLAN-data-grow.md R2: a plan the owner approves; grown online on approval.
+            from . import datagrow as DG
+            res = DG.request(platform, st, project, t, req["size"], f"box {box} ({transport})",
+                             box=box, transport=transport)
+            return {"ok": True, "text": res["text"], "plan": res["plan"]}
         if req["action"] in ("rm", "prune"):
             # D2: in the live release's cleanable directories, with data.maint; removed as the
             # project's user, confined to the volume, under the target and data locks. D3: all
@@ -1729,6 +1768,8 @@ def approve_minutes(r) -> int:
     if "kind" in r.keys():                     # a plan, not a release
         if r["kind"] == "snapshot":
             return 30                           # a copy of up to 2 GiB into the outbox
+        if r["kind"] == "data-grow":
+            return 45                           # resize2fs may take up to 30 minutes
         return 6 * 60 if r["kind"] in ("restore", "postgres") else 20
     try:
         plan = json.loads(r["plan"])
@@ -1739,6 +1780,23 @@ def approve_minutes(r) -> int:
     except (ValueError, TypeError, KeyError):
         return 20
     return max(20, -(-secs // 60))
+
+
+def approve_unit_argv(rid: str, r) -> list[str]:
+    """The transient unit a ✅ press starts. A plain (simple) service returns from systemd-run
+    at once, so the press is answered; its bound is RuntimeMaxSec (TimeoutStartSec would not
+    apply to a simple service): the release's or plan's approve_minutes."""
+    return ["systemd-run", f"--unit=huta-approve-{rid}", "--collect", "--quiet",
+            f"--property=RuntimeMaxSec={approve_minutes(r)}min",
+            "/usr/local/sbin/huta", "approve", rid, "--via", "telegram"]
+
+
+def rollback_unit_argv(rid: str, r) -> list[str]:
+    """The transient unit a ↩️ press starts (bounded as approve_unit_argv, plus planning)."""
+    return ["systemd-run", f"--unit=huta-rollback-{rid}-{int(time.time())}",
+            "--collect", "--quiet",
+            f"--property=RuntimeMaxSec={approve_minutes(r) + 10}min",
+            "/usr/local/sbin/huta", "rollback", r["project"], r["target"], "--press", rid]
 
 
 def cmd_press(a):
@@ -1774,23 +1832,19 @@ def cmd_press(a):
             # ↩️: the rollback is planned (and, if one-tap clean, approved) by its own unit, so
             # the button gets its answer at once (docs/PLAN-monitoring.md §6).
             st.event("button", "↩️ pressed in Telegram", rid, r["project"], r["target"])
-            subprocess.run(["systemd-run", f"--unit=huta-rollback-{rid}-{int(time.time())}",
-                            "--collect", "--quiet",
-                            f"--property=TimeoutStartSec={approve_minutes(r) + 10}min",
-                            "/usr/local/sbin/huta", "rollback", r["project"], r["target"],
-                            "--press", rid],
-                           check=True, capture_output=True, timeout=20)
+            subprocess.run(rollback_unit_argv(rid, r), check=True, capture_output=True,
+                           timeout=20)
             toast, ok = f"Rolling {name} back…", True
         elif kind == "a":
             st.event("button", ("Send" if pr and pr["kind"] == "snapshot" else "Deploy")
                      + " pressed in Telegram", rid, r["project"], r["target"])
-            subprocess.run(["systemd-run", f"--unit=huta-approve-{rid}", "--collect", "--quiet",
-                            f"--property=TimeoutStartSec={approve_minutes(r)}min",
-                            "/usr/local/sbin/huta", "approve", rid, "--via", "telegram"],
-                           check=True, capture_output=True, timeout=20)
+            subprocess.run(approve_unit_argv(rid, r), check=True, capture_output=True,
+                           timeout=20)
             toast, ok = (f"Sending {name}…" if pr and pr["kind"] == "snapshot"
                          else f"Deleting in {name} (copied aside first)…"
-                         if pr and pr["kind"] == "data-rm" else f"Deploying {name}…"), True
+                         if pr and pr["kind"] == "data-rm"
+                         else f"Growing the data volume of {name}…"
+                         if pr and pr["kind"] == "data-grow" else f"Deploying {name}…"), True
         elif pr and pr["kind"] == "snapshot":
             from . import snapdeliver as SD
             SD.reject(platform, st, rid, "with the Telegram button", log=say)
@@ -1943,11 +1997,19 @@ def cmd_status(a):
             if w:
                 say(w)
         return 0
-    st = S.Store(load_platform().state_dir)
+    platform = load_platform()
+    st = S.Store(platform.state_dir)
     for r in st.releases(a.project, limit=a.n):
         when = time.strftime("%m-%d %H:%M", time.localtime(r["created"]))
         say(f"{r['id']}  {when}  {r['project']}/{r['target']}  {r['sha'][:12]}  "
             f"{r['state']:<18} slot {r['slot'] or '-'}")
+    if not a.project:
+        # The host's disks (docs/PLAN-data-grow.md, R1): a line only for one in trouble.
+        from . import data as D
+        for r in D.disks(platform):
+            line = D.disk_line(r)
+            if line:
+                say(line)
     return 0
 
 
@@ -2168,6 +2230,12 @@ def cmd_monitor(a):
             DO.sweep(platform, registry, st, log=say)
         except Exception as e:  # noqa: BLE001
             say(f"data delete sweep: {type(e).__name__}")
+        # Grow plans (docs/PLAN-data-grow.md): expired ones superseded, interrupted ones finished.
+        from . import datagrow as DG
+        try:
+            DG.sweep(platform, registry, st, log=say)
+        except Exception as e:  # noqa: BLE001
+            say(f"data grow sweep: {type(e).__name__}")
         # Maint runs (D4): stale ones failed, outputs after 24 h, recovery points after 7 days.
         from . import maint as MT
         try:
@@ -2310,6 +2378,13 @@ def cmd_data(a):
             raise ConfigError("huta data runs <project> <target>")
         say(DO.runs_text(platform, st, project, t))
         return 0
+    if a.action == "grow":
+        # docs/PLAN-data-grow.md R2: a plan the owner approves, like a box's request.
+        from . import datagrow as DG
+        if len(a.paths) != 1 or older or glob or dry:
+            raise ConfigError("huta data grow <project> <target> <size>   (e.g. 12g)")
+        say(DG.request(platform, st, project, t, a.paths[0], who="host")["text"])
+        return 0
     if a.action in ("rm", "prune"):
         # The operator: anywhere in the volume (no cleanable needed, no data.maint), the same
         # confined child, locks and events as a box's; no 🧹 notice.
@@ -2326,7 +2401,9 @@ def cmd_data(a):
     if a.action == "status":
         u = D.usage(platform, t)
         img, where = R.data_paths(platform, t)
-        say(f"{project.name}/{t.name}: {t.data['size']} at {where} ({'mounted' if u else 'NOT mounted'})"
+        from . import datagrow as DG
+        say(f"{project.name}/{t.name}: {DG.size_note(platform, t)} at {where} "
+            f"({'mounted' if u else 'NOT mounted'})"
             + (f", used {u[0] / 2**20:.0f} MiB of {u[1] / 2**20:.0f} MiB" if u else ""))
         say(f"  backup {t.data['backup']} · {D.last_backup_text(platform, t)}")
         return 0
@@ -2353,7 +2430,7 @@ def cmd_data(a):
             if t.data["backup"] != "off":
                 say(f"backup: {D.backup(platform, t, st, say)}")
         else:
-            raise ConfigError("data status|ensure|import|export|du|ls|rm|prune|runs|undo|"
+            raise ConfigError("data status|ensure|import|export|du|ls|rm|prune|runs|grow|undo|"
                               "result")
     return 0
 
@@ -2641,8 +2718,8 @@ def main(argv=None) -> int:
     s.set_defaults(f=cmd_monitor)
     s = sub.add_parser("data")
     s.add_argument("action", choices=["status", "ensure", "import", "export", "du", "ls", "rm",
-                                      "prune", "runs", "undo", "result", "run-op"],
-                   metavar="{status,ensure,import,export,du,ls,rm,prune,runs,undo,result}")
+                                      "prune", "runs", "grow", "undo", "result", "run-op"],
+                   metavar="{status,ensure,import,export,du,ls,rm,prune,runs,grow,undo,result}")
     s.add_argument("project", nargs="?", help="the project (undo, result: the plan or run id)")
     s.add_argument("target", nargs="?"); s.add_argument("paths", nargs="*")
     s.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)   # the unit's stop

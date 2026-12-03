@@ -331,7 +331,31 @@ id, when, state (`planned`, `approved`, `applied`, `failed`, `needs-human`, `rej
 M directories (… unlinked, free space +…); K changed and skipped, J missing; undo: huta data
 undo <id> (until …)`) and until when the undo copy is kept. Then the target's recent `data-rm`
 / `data-prune` events (cleanable runs, dry runs and refusals), then its `[[maint]]` runs with
-their outcomes. Read-only.
+their outcomes, then its grow plans (`huta data grow`) with theirs. Read-only.
+
+### `huta data grow <project> <target> <size>`
+
+Asks the owner to grow the target's data volume to `<size>` (the new total, `12g` or `1536m`;
+request op `data`, action `grow`, field `size`). Refused unless the volume is mounted, the
+registry's `data.grow` is on, `<size>` is at least 64 MiB larger than the volume and at most
+`data.grow_max`
+(default 64 GiB), the host disk could hold every volume full plus the host's reserve (10 GiB by
+default), no other grow plan of the target is open, and the target had fewer than 3 grow
+requests in 24 hours. Answers with the plan id:
+
+```
+$ huta data grow shop prod 12g
+shop/prod data grow 12g
+PLANNED: plan 4c1d9e2a asks the owner to grow the volume 2 GiB → 12 GiB (it can't be shrunk later)
+host disk: 252 GiB free, needs 22 GiB with the 10 GiB reserve
+the owner approves it in Telegram within 30 minutes (or huta approve 4c1d9e2a on the host); see it with huta data runs shop prod
+on approval the volume grows online: the site keeps running
+```
+
+The owner gets a `💾 DATA GROW` message with ✅ Grow / ❌ Reject (30 minutes). On approval the
+host checks again, records the size and grows the image, loop device and filesystem online;
+the site keeps running. The outcome is in `huta data runs`. A volume never shrinks. [A full data
+volume](data.md#11-the-volume-is-too-small-ask-to-grow-it) has the whole flow and the refusals.
 
 ### `huta maint <project> <target> [<name> [--wait] | --result <id>]`
 
@@ -555,7 +579,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta external <project> <target> [status\|rollback <name>]` | what releases published to Cloudflare; `rollback` **plans** going back to the deployment before the last one (the host target doesn't change) |
 | `huta restore <project> <target> --to <release>` | **plan** putting the data back to the restore point pinned before the migration that left a schema `<release>` runs on. Every write since that point is lost, and the plan says so first. Approve with `huta approve <id> --confirm-data-loss` (or the Telegram button). The target stops and stays stopped; a release of `<release>`'s code is then planned for approval |
 | `huta reconcile <project> <target>` | repair state from what the vhost actually routes to |
-| `huta status [project] [-n N]` | recent releases on the host (default 20) |
+| `huta status [project] [-n N]` | recent releases on the host (default 20); without a project, then a `disk` line for each huta disk in trouble: `disk <path>: 7.9 GiB free, under the 10 GiB reserve: huta grows no volume until space is freed`, or `disk <path>: 28 GiB free; the data volumes may still grow into 22 GiB, plus the 10 GiB reserve: overcommitted` |
 | `huta status <project> <target> [-n N]` | that target's releases, then its containers now (as on dev) |
 | `huta logs <project> <target> [options]` | the target's logs, same options and redaction as on dev; collects first, so it is up to the moment |
 | `huta egress-log` / `traffic` / `crashes <project> <target> [--since …]` | as on dev |
@@ -582,18 +606,19 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta secret rm <project> <NAME>…` | remove secrets (live and staged) |
 | `huta secret discard <project> <NAME>…` | drop a value a box staged, keep the live one (a plan that listed it can no longer be approved) |
 | `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged, its size, and what the target uses of its caps; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. The box side is `huta env` on dev |
-| `huta data status <project> <target>` | volume size, use, mount, last local and off-site backup |
-| `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
+| `huta data status <project> <target>` | volume size, use, mount, last local and off-site backup. After an approved `huta data grow` the size says so: `12g (grown by plan <id> on <date>; the registry says 2g)` |
+| `huta data ensure <project> <target>` | create, mount or grow the volume to its size: the registry's `data.size`, or a larger size the owner approved with `huta data grow` (a release does it too; it also finishes a growth that was interrupted). Refused when the disk can't hold every volume full plus `[disk] reserve` |
+| `huta data grow <project> <target> <size>` | as on dev: a `data-grow` plan the owner approves (no rate exemption for the operator); approve it with `huta approve <id>`. The approved size goes to `<state>/data/<p>/<t>.grow.json` (root 0600) before the image changes; the registry file is never rewritten, and `ensure` removes the grow file once the registry's `data.size` is at or above it |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
 | `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host` |
 | `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]` | the operator's delete: like a box's, but anywhere in the volume (no `cleanable` needed, no `data.maint`), still as the app's user, confined to the volume, never following a symlink, under the target and data locks. A cleanable directory named itself is emptied and kept; `prune ''` works on the whole volume (`lost+found` skipped; a path starting with `lost+found` is refused). A call may take 120 s (a box's: 20 s). Recorded as `data-rm` / `data-prune` with `host`; no `🧹` notice. No undo: `--dry-run` first. (A box's delete outside `cleanable` is a plan with an undo instead) |
-| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, the recent rm/prune events, and the maint runs |
+| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, the recent rm/prune events, the maint runs and the grow plans |
 | `huta maint <project> <target> [NAME]` | as on dev: list the live release's `[[maint]]` and recent runs, or run one (the same checks, unit, copy and container; no grant, transport or day cap for the operator). Answers at once with the run id |
 | `huta data result <id>` | a maint run's outcome and its output (through the log gate; kept 24 hours, root-only, under `<state>/maint/<id>/`), whatever `data.output` says |
 | `huta data undo <id>` (a maint run) | put the whole volume back to the copy pinned before that run (`applied` or `needs-human`): under the target and data locks, the target marked stopped and its containers stopped, `restore_pin` of the run's recovery point comparing content (`rsync --checksum`), then the routed slot starts (unless `huta stop` had stopped it: the operator's stop marker is never replaced). Every write since the copy is lost. Interrupted once the restore began, the target stays stopped: run it again. The point is kept 7 days, then the monitor tick removes it (event `maint-undo`) |
 | `huta data undo <id>` (a delete plan) | put a delete plan's files back (`applied` or `needs-human`): under the target and data locks, with every container of the target stopped, each file copied aside goes back where **nothing has that name now** (never replacing), with its mode (without setuid/setgid) and mtime, as the app's user; directories that are gone are made again. Prints what it put back and each path it skipped (`something has that name now`). Safe to run again. The copies are kept 7 days after the delete (`<backup dir>/<p>/<t>/undo/<id>/`), then the monitor tick removes them (event `data-undo`) |
-| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's or a maint run's unit runs (`huta-dataop_<p>_<t>`; `--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome). Not for people |
+| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's or a maint run's unit runs (`huta-dataop_<p>_<t>`; `--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome), and an interrupted grow plan's recovery unit (`huta-datagrow_<p>_<t>`, started by the monitor tick or reconcile). Not for people |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |

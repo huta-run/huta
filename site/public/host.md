@@ -381,6 +381,38 @@ ship = ["/usr/local/sbin/huta-ship"]
 
 Without it, skip: projects without `data` don't need it.
 
+Data volumes are sparse files under the state dir (`/var/lib/huta`): a volume takes on disk only
+what its app wrote. huta creates or grows one (a registry `data.size` raised, or a box's
+`huta data grow` the owner approved) only if the disk could hold **every** huta volume on it
+full and still keep a **reserve** free for the rest: the next releases' images (1–4 GB a pull),
+the build cache, logs, journald, OS updates, backups on the same disk. That doesn't scale with
+the disk's size, so it is a fixed amount, 10 GiB by default. Set it for this host if that
+doesn't fit (a small VPS: `"4g"`; a busy build host: more; 1g..500g):
+
+```toml
+[disk]
+reserve = "10g"
+```
+
+The monitor tick (every minute, with or without `[monitoring]`) watches the state dir's disk,
+and the backup dir's when it is another one, and tells the owner once per condition (again
+only after it cleared with 1 GiB to spare; event `host-disk`; it never deletes or stops
+anything):
+
+- `🟥 host disk <path>: 7.9 GiB free, under the 10 GiB reserve huta keeps for releases, logs
+  and backups. …`: free space now (`docker image prune`, `docker builder prune`, old logs);
+  huta grows no volume until then;
+- `⚠️ host disk <path>: 28 GiB free; huta's data volumes may still grow into 22 GiB and the
+  reserve is 10 GiB. …`: the volumes could fill more than the disk has; free space or move
+  something off the disk.
+
+`sudo huta status` prints a `disk` line for such a disk too. Per target, the registry's
+`data.grow` (default `true`) lets a box ask the owner to grow the volume with
+`huta data grow <project> <target> <size>` (a `💾 DATA GROW` plan, ✅ Grow, grown online), up to
+`data.grow_max` (default `"64g"`). The approved size is kept in
+`/var/lib/huta/data/<project>/<target>.grow.json`; your registry file is never rewritten, and
+the volume's size is the larger of the two (`huta data status` says which).
+
 Targets with their own Postgres (`postgres = { … }` in the registry) need `[backup]` too (the
 dumps live there; `HUTA_TARGET` is then `<target>-pg`) and the images they may run, pinned by
 digest (get one with `docker pull postgres:17` and `docker image inspect --format

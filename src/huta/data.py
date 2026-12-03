@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 from contextlib import contextmanager
@@ -25,7 +26,6 @@ from .runtime import data_paths
 UNIT_DIR = Path("/etc/systemd/system")
 MARK = "# managed-by: huta"
 FREEZE_LIMIT = 60          # seconds the filesystem may stay frozen
-RESERVE = 20 << 30         # free space the host disk must keep beyond every volume's full size
 THAW_GUARD = 90            # a transient timer thaws it even if huta dies while it is frozen
 
 
@@ -74,7 +74,8 @@ def loop_device(where: Path) -> str:
 
 
 def ensure(platform: Platform, project: Project, t: Target) -> str:
-    """Create, mount and grow the volume as the host registry says. Idempotent."""
+    """Create, mount and grow the volume to the size that counts (size_bytes: the registry's
+    data.size, or a size the owner approved with huta data grow). Idempotent."""
     if not t.data:
         raise DataError(f"{project.name}/{t.name} has no data in the host registry")
     img, where = data_paths(platform, t)
@@ -83,26 +84,34 @@ def ensure(platform: Platform, project: Project, t: Target) -> str:
         d.mkdir(mode=0o700, exist_ok=True)
         os.chmod(d, 0o700)
     assert_root_dir(base)
+    want = size_bytes(platform, t)
     said = []
     if not mounted(where):
         where.mkdir(mode=0o000, exist_ok=True)
         os.chown(where, 0, 0)
         os.chmod(where, 0o000)
-    _check_room(platform, t, img)
-    if not img.exists():
-        # Made under a temporary name and renamed when formatted: a crash can't leave an
-        # unformatted image under the real name (codex code review #14).
-        tmp = img.with_name(f".{img.name}.new")
-        tmp.unlink(missing_ok=True)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        try:
-            os.ftruncate(fd, t.data["bytes"])
-        finally:
-            os.close(fd)
-        _run(["mkfs.ext4", "-q", "-F", "-m", "0", "-L", f"huta-{t.project}"[:16],
-              "-E", f"root_owner={project.uid}:{project.uid}", str(tmp)])
-        os.rename(tmp, img)
-        said.append(f"created a {t.data['size']} volume")
+    # The room check and the change that commits the space (the image made, or grown to its
+    # size) under the host-wide admission lock: two admissions on one disk can't both spend
+    # the same room. The loop device and resize2fs come later, outside it.
+    with admission(platform):
+        _check_room(platform, want, img)
+        if not img.exists():
+            # Made under a temporary name and renamed when formatted: a crash can't leave an
+            # unformatted image under the real name (codex code review #14).
+            tmp = img.with_name(f".{img.name}.new")
+            tmp.unlink(missing_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                os.ftruncate(fd, want)
+            finally:
+                os.close(fd)
+            _run(["mkfs.ext4", "-q", "-F", "-m", "0", "-L", f"huta-{t.project}"[:16],
+                  "-E", f"root_owner={project.uid}:{project.uid}", str(tmp)])
+            os.rename(tmp, img)
+            said.append(f"created a {size_text(want)} volume")
+        elif want > img.stat().st_size:
+            _grow_image(img, want)
+            said.append(f"grown to {size_text(want)}")
     unit = unit_name(where)
     text = "\n".join([
         f"{MARK} — data of {t.project}/{t.name}. Do not edit; see /etc/huta/projects.d.",
@@ -126,68 +135,353 @@ def ensure(platform: Platform, project: Project, t: Target) -> str:
     if st.st_uid != project.uid or st.st_mode & 0o777 != 0o700:
         os.chown(where, project.uid, project.uid)
         os.chmod(where, 0o700)
-    # Grow (never shrink) to the registry size. Each step is checked against what is really
-    # there, so a growth interrupted half-way finishes on the next call.
     have = img.stat().st_size
-    if t.data["bytes"] > have:
-        os.truncate(img, t.data["bytes"])
-        said.append(f"grown to {t.data['size']}")
-    elif t.data["bytes"] < have:
+    said += grow_steps(img, where, want)
+    if want < have:
         said.append(f"registry says {t.data['size']}, volume is larger: shrinking is not done")
-    dev = loop_device(where)
-    if int(_run(["blockdev", "--getsize64", dev]).stdout.strip()) < img.stat().st_size:
-        _run(["losetup", "-c", dev])
-    if _fs_bytes(dev) + (8 << 20) < int(_run(["blockdev", "--getsize64", dev]).stdout.strip()):
-        _run(["resize2fs", dev], timeout=1800)
+    g = grown(platform, t)
+    if g is not None and t.data["bytes"] >= g["bytes"]:
+        # The registry caught up with an approved growth: its record no longer matters.
+        grow_file(platform, t).unlink(missing_ok=True)
     return ", ".join(said) or "volume ready"
+
+
+def grow_steps(img: Path, where: Path, want: int) -> list[str]:
+    """Grow (never shrink) a mounted volume online to `want` bytes: the image file, the loop
+    device (losetup -c), the filesystem (resize2fs). Each step is checked against what is
+    really there, so a growth interrupted half-way finishes on the next call. Shared by ensure
+    and an approved huta data grow (datagrow.py)."""
+    said = []
+    if want > img.stat().st_size:
+        _grow_image(img, want)
+        said.append(f"grown to {size_text(want)}")
+    dev = loop_device(where)
+    if _dev_bytes(dev) < img.stat().st_size:
+        _run(["losetup", "-c", dev])
+    # At block granularity: anything the device has beyond one MiB more than ext4 is grown
+    # into (resize2fs itself drops a last block group too small to hold its metadata).
+    if _fs_bytes(dev) + (1 << 20) <= _dev_bytes(dev):
+        _run(["resize2fs", dev], timeout=1800)
+    return said
+
+
+FS_SLACK = 16 << 20        # ext4 may end this much short of its device (a dropped last group)
+
+
+def fs_size(where: Path) -> int:
+    """The size of the mounted volume's ext4 filesystem (dumpe2fs of its loop device)."""
+    return _fs_bytes(loop_device(where))
+
+
+def _grow_image(img: Path, n: int) -> None:
+    os.truncate(img, n)
+
+
+def _dev_bytes(dev: str) -> int:
+    return int(_run(["blockdev", "--getsize64", dev]).stdout.strip())
 
 
 def _fs_bytes(dev: str) -> int:
     out = _run(["dumpe2fs", "-h", dev]).stdout
-    blocks = int(re.search(r"^Block count:\s+(\d+)", out, re.M).group(1))
-    size = int(re.search(r"^Block size:\s+(\d+)", out, re.M).group(1))
-    return blocks * size
+    b = re.search(r"^Block count:\s+(\d+)", out, re.M)
+    z = re.search(r"^Block size:\s+(\d+)", out, re.M)
+    if not b or not z:
+        raise DataError(f"dumpe2fs -h {dev}: no block count or block size in its output")
+    return int(b.group(1)) * int(z.group(1))
 
 
-def _outstanding(platform: Platform, img: Path) -> int:
-    """What every other huta volume and scratch image may still grow into (sparse files)."""
+def size_text(n: int) -> str:
+    """A size as the registry writes it: 12g, 1536m."""
+    return f"{n >> 30}g" if n % (1 << 30) == 0 else f"{n >> 20}m"
+
+
+def gib_text(n: int) -> str:
+    """12 GiB, 1.5 GiB, 512 MiB."""
+    if n < 1 << 30:
+        return f"{n >> 20} MiB"
+    return f"{n / (1 << 30):.1f}".rstrip("0").rstrip(".") + " GiB"
+
+
+# ------------------------------------------------------------------ the size that counts
+
+GROW_MAX_DEFAULT = 64 << 30
+GROW_FILE_MAX = 4096
+
+
+def grow_file(platform: Platform, t: Target) -> Path:
+    """<state>/data/<p>/<t>.grow.json: the size the owner approved (docs/PLAN-data-grow.md)."""
+    img, _where = data_paths(platform, t)
+    return img.with_name(f"{t.name}.grow.json")
+
+
+def grown(platform: Platform, t: Target) -> dict | None:
+    """The approved growth record {"bytes", "plan", "at"}, or None (none, or unreadable)."""
+    return _read_grow(grow_file(platform, t))
+
+
+def _read_grow(path: Path) -> dict | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        raw = os.read(fd, GROW_FILE_MAX + 1)
+    finally:
+        os.close(fd)
+    try:
+        d = json.loads(raw) if len(raw) <= GROW_FILE_MAX else None
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or type(d.get("bytes")) is not int or d["bytes"] <= 0:
+        return None
+    return d
+
+
+def size_bytes(platform: Platform, t: Target) -> int:
+    """The size that counts: max(the registry's data.size, the approved grow file). huta never
+    rewrites the registry; a growth the owner approved lives in the grow file."""
+    g = grown(platform, t)
+    return max(t.data["bytes"], g["bytes"] if g else 0)
+
+
+def write_grow(platform: Platform, t: Target, nbytes: int, pid: str) -> None:
+    """Record an approved size, before the image changes: root 0600, written atomically
+    (a temporary file, fsynced, renamed, the directory fsynced)."""
+    p = grow_file(platform, t)
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, (json.dumps({"bytes": nbytes, "plan": pid, "at": time.time()},
+                                 sort_keys=True) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, p)
+    dfd = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def committed_size(platform: Platform, t: Target) -> int:
+    """The volume's size as huta data grow sees it: the larger of its image (0 before it is
+    made) and the size that counts. The request and the warning's figure use this one basis."""
+    img, _where = data_paths(platform, t)
+    try:
+        have = img.stat().st_size
+    except FileNotFoundError:
+        have = 0
+    return max(have, size_bytes(platform, t))
+
+
+def grow_on(t: Target) -> bool:
+    """Whether huta data grow may ask the owner (registry data.grow, default true)."""
+    return bool((t.data or {}).get("grow", True))
+
+
+def grow_max(t: Target) -> int:
+    """The registry's data.grow_max (default 64 GiB)."""
+    return int((t.data or {}).get("grow_max", GROW_MAX_DEFAULT))
+
+
+GROW_HARD_MAX = 512 << 30      # = the registry's cap on data.size
+GROW_MIN_STEP = 64 << 20       # a grow request adds at least this much
+
+
+def grow_limit(t: Target) -> int:
+    """The largest size huta data grow may ask for: data.grow_max, never above 512 GiB."""
+    return min(grow_max(t), GROW_HARD_MAX)
+
+
+# ------------------------------------------------------------------ admission
+
+ADMISSION_WAIT = 120       # seconds an admission waits for another one on the host
+
+
+@contextmanager
+def admission(platform: Platform, wait: float | None = None):
+    """The host-wide admission lock (<state>/locks/_host--_admission.lock): held from a room
+    check until the commitment it admitted is durable (a volume's image made or truncated to
+    its size, an approved growth's grow file written, a snapshot's scratch image made), so two
+    admissions on one disk can't both spend the same room. Lock order: after the target lock
+    and the data lock; never held across losetup or resize2fs. Short."""
+    d = platform.state_dir / "locks"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(d / "_host--_admission.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
+                 | os.O_CLOEXEC, 0o600)
+    try:
+        end = time.monotonic() + (ADMISSION_WAIT if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise DataError("another volume or snapshot is being admitted on this host "
+                                    "(the admission lock); try again in a minute")
+                time.sleep(0.2)
+        yield
+    finally:
+        os.close(fd)
+
+
+# ------------------------------------------------------------------ room on the disk
+
+class Room:
+    """What one filesystem has: free bytes (f_bavail: ext4's 5 % for root is not counted), the
+    host's reserve, and what every huta image on it may still allocate (sparse files)."""
+
+    def __init__(self, path: Path, free: int, reserve: int, outstanding: int):
+        self.path, self.free, self.reserve, self.outstanding = path, free, reserve, outstanding
+
+    def need(self, more: int = 0) -> int:
+        """Free bytes this disk must have for `more` new bytes of images."""
+        return more + self.outstanding + self.reserve
+
+    def low(self) -> bool:
+        return self.free < self.reserve
+
+    def over(self) -> bool:
+        return self.free < self.outstanding + self.reserve
+
+
+def _free(path: Path) -> int:
+    s = os.statvfs(path)
+    return s.f_bavail * s.f_frsize
+
+
+def _images(platform: Platform) -> list[Path]:
+    return [*(platform.state_dir / "data").glob("*/*.img"),
+            *(platform.state_dir / "snapshots").glob("*/*/*/scratch.img")]
+
+
+def room(platform: Platform, path: Path, exclude: Path | None = None) -> Room:
+    """The room on the filesystem of `path`: every huta volume and snapshot scratch image on
+    that same filesystem (by st_dev), each counted once (by dev and inode), except `exclude`.
+    One rule for creating or growing a volume (_check_room, max_size), a snapshot's scratch
+    (snapprep.room_check) and the host-disk warning (docs/PLAN-data-grow.md, R1)."""
+    dev = os.stat(path).st_dev
+    skip = None
+    if exclude is not None:
+        try:
+            x = os.lstat(exclude)
+            skip = (x.st_dev, x.st_ino)
+        except OSError:
+            pass
+    seen = set()
     outstanding = 0
-    for other in [*(platform.state_dir / "data").glob("*/*.img"),
-                  *(platform.state_dir / "snapshots").glob("*/*/*/scratch.img")]:
-        if other != img and other.is_file() and not other.is_symlink():
-            st = other.stat()
-            outstanding += max(0, st.st_size - st.st_blocks * 512)
-    return outstanding
+    for other in _images(platform):
+        try:
+            s = os.lstat(other)
+        except OSError:
+            continue
+        if not stat.S_ISREG(s.st_mode) or s.st_dev != dev:
+            continue
+        key = (s.st_dev, s.st_ino)
+        if key == skip or key in seen:
+            continue
+        seen.add(key)
+        # A volume's commitment is its image's size or the size an approved growth recorded
+        # (its grow file, written before the image grows), whichever is larger.
+        size = s.st_size
+        if other.suffix == ".img" and other.parent.parent.name == "data":
+            g = _read_grow(other.with_name(f"{other.stem}.grow.json"))
+            if g:
+                size = max(size, g["bytes"])
+        outstanding += max(0, size - s.st_blocks * 512)
+    return Room(Path(path), _free(path), platform.disk_reserve, outstanding)
 
 
-def _check_room(platform: Platform, t: Target, img: Path) -> None:
-    """Sparse images don't reserve space: refuse to create or grow one unless the disk could
-    hold every huta volume full, plus a reserve (design #17, code review #7)."""
+def room_text(r: Room, nbytes: int) -> str:
+    return (f"{r.free >> 30} GiB free, {r.need(nbytes) >> 30} GiB needed (every volume full, "
+            f"plus the {gib_text(r.reserve)} reserve)")
+
+
+def growth_need(platform: Platform, want: int, img: Path) -> tuple[Room, int] | None:
+    """(the room, the new bytes) for growing or creating `img` to `want`; None when it already
+    is that large."""
     have = img.stat().st_size if img.exists() else 0
-    if t.data["bytes"] <= have:
-        return
-    outstanding = _outstanding(platform, img)
+    if want <= have:
+        return None
     used_now = (img.stat().st_blocks * 512) if img.exists() else 0
-    s = os.statvfs(img.parent)
-    free = s.f_bavail * s.f_frsize
-    need = t.data["bytes"] - used_now + outstanding + RESERVE
-    if free < need:
-        raise DataError(f"not enough disk for a {t.data['size']} volume: {free >> 30} GiB free, "
-                        f"{need >> 30} GiB needed (every volume full, plus a "
-                        f"{RESERVE >> 30} GiB reserve)")
+    return room(platform, img.parent, exclude=img), want - used_now
+
+
+def _check_room(platform: Platform, want: int, img: Path) -> None:
+    """Sparse images don't reserve space: refuse to create or grow one unless the disk could
+    hold every huta image on it full, plus the reserve (design #17, code review #7;
+    docs/PLAN-data-grow.md, R1)."""
+    g = growth_need(platform, want, img)
+    if g is None:
+        return
+    r, more = g
+    if r.free < r.need(more):
+        raise DataError(f"not enough disk for a {size_text(want)} volume: {room_text(r, more)}")
 
 
 def max_size(platform: Platform, t: Target) -> int | None:
-    """The largest size `huta data ensure` would grow this volume to today: _check_room's
-    rule solved for the size (every other volume full, plus the reserve). None when the image
-    or its disk can't be read."""
+    """The largest size the volume could grow to today: _check_room's rule solved for the size
+    (every other image on its disk full, plus the reserve). None when the image or its disk
+    can't be read."""
     img, _where = data_paths(platform, t)
     try:
         used_now = img.stat().st_blocks * 512
-        s = os.statvfs(img.parent)
-        return max(0, s.f_bavail * s.f_frsize - _outstanding(platform, img) - RESERVE + used_now)
+        r = room(platform, img.parent, exclude=img)
+        return max(0, r.free - r.outstanding - r.reserve + used_now)
     except OSError:
         return None
+
+
+def disks(platform: Platform) -> list[Room]:
+    """The filesystems the host-disk warning watches: the state dir's (the images), and the
+    backup dir's when it is another one (the nearest existing parent before the first copy)."""
+    out = []
+    devs = set()
+    paths = [platform.state_dir]
+    if platform.backup:
+        p = Path(platform.backup["dir"])
+        while not p.exists() and p != p.parent:
+            p = p.parent
+        paths.append(p)
+    for p in paths:
+        try:
+            dev = os.stat(p).st_dev
+            if dev in devs:
+                continue
+            devs.add(dev)
+            out.append(room(platform, p))
+        except OSError:
+            continue
+    return out
+
+
+def disk_text(r: Room) -> str | None:
+    """The host-disk line for a filesystem in trouble (the warning, huta status), or None."""
+    if r.low():
+        return (f"🟥 host disk {r.path}: {gib_text(r.free)} free, under the "
+                f"{gib_text(r.reserve)} reserve huta keeps for releases, logs and backups. Free "
+                "space on this disk (docker image/builder prune, old logs); huta grows no "
+                "volume until then.")
+    if r.over():
+        return (f"⚠️ host disk {r.path}: {gib_text(r.free)} free; huta's data volumes may still "
+                f"grow into {gib_text(r.outstanding)} and the reserve is {gib_text(r.reserve)}. "
+                "If they fill, every volume and the host run out of space together. Free space "
+                "on this disk or move something off it.")
+    return None
+
+
+def disk_line(r: Room) -> str | None:
+    """huta status's `disk` line for a filesystem in trouble, or None."""
+    if r.low():
+        return (f"disk {r.path}: {gib_text(r.free)} free, under the {gib_text(r.reserve)} "
+                "reserve: huta grows no volume until space is freed")
+    if r.over():
+        return (f"disk {r.path}: {gib_text(r.free)} free; the data volumes may still grow into "
+                f"{gib_text(r.outstanding)}, plus the {gib_text(r.reserve)} reserve: "
+                "overcommitted")
+    return None
 
 
 BROWSE = ("off", "dirs", "files")

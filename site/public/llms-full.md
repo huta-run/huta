@@ -1,6 +1,6 @@
 # huta
 
-> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy), and `huta data du|ls` (what fills the data volume: directory sizes and file counts, and file names where the operator allows them; the owner gets a Telegram warning at 85, 95 and 99 % of blocks or inodes). Freeing room from a box: `huta data rm|prune` empty the directories the live release's `app.toml` declares `[state] cleanable` (caches, temp files, old logs), at once and without a tap, as the app's user and confined to the volume; the owner gets a `🧹` notice. Anywhere else in the volume the same commands make a plan the owner approves with one tap (`🗑 DATA DELETE`, a manifest of every entry bound by its hash): the site stops briefly, the entries that still match are copied aside on the host, then deleted, and the operator can put them back with `huta data undo` for 7 days; `huta data runs` shows the plans and their outcomes. Shrinking with the app's own logic: `huta maint` runs a `[[maint]]` the live release's `app.toml` declares (the owner approved its command with that release, shown in full on a 🛠 plan line) on the live data volume, with no tap: the site stops, a copy is pinned as a recovery point for 7 days (`huta data undo`), one container runs the command in the live image with no network and no secrets, and the site starts again; a run cut off at its timeout leaves the site stopped for the operator; its output stays on the host unless the operator allows it. Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
+> huta releases projects to one server you own. An agent or person builds a container image on a dev box and asks for a release; the host verifies the commit (on `main`, and CI green when the target requires it), reads `deploy/app.toml` from git at that sha, checks the image's labels, user and platform, writes a plan, and waits for a human to approve. Then it starts the new release on an idle slot, checks that `/healthz` reports the sha, switches the vhost in one graceful reload, and stops the old slot after a short drain (long requests, streams and websockets can be cut). Status: v2. Available: the `web` recipe (one HTTP container, or several components per target, below), with what the host's operator grants per target: secrets and settings as environment variables (a dev box can send a secret's value; it goes live with the next release the owner approves); outbound HTTPS through an allowlisting proxy by hostname, and named host services (upstreams), with no DNS or other route out; a data volume of a fixed size mounted at one path, with consistent backups shipped off the server; scheduled jobs in the live release's image, optionally also run after each release; smoke checks on the new slot before the switch and public checks after it, with an automatic switch back; adopting a live site's vhost at the first release. Two transports (pull: a dev box on the same host with a shared inbox; push: any dev box over an ssh forced command plus a registry on the host), approval by the owner with one tap (✅ Deploy / ❌ Reject buttons on the release's Telegram history message, single-use secrets) or with `huta approve` on the host's command line (the fallback), and a Telegram history message per release, edited as it moves. Read-only debug access from a box: `huta status` (releases, and each slot's state, memory, pids and cpu against the limits, health now, data, backups, egress connections), `huta log`, `huta jobs`, `huta logs` (the target's container output, redacted by the host, kept 7 days, including a slot that never became healthy), `huta egress-log` (what the egress proxy refused), `huta traffic` (requests per minute by status class, each 5xx), `huta crashes` (Bugsink issues), `huta diag` (a `[[diag]]` from app.toml, run without network or secrets against the last backup copy), and `huta data du|ls` (what fills the data volume: directory sizes and file counts, and file names where the operator allows them; the owner gets a Telegram warning at 85, 95 and 99 % of blocks or inodes). Freeing room from a box: `huta data rm|prune` empty the directories the live release's `app.toml` declares `[state] cleanable` (caches, temp files, old logs), at once and without a tap, as the app's user and confined to the volume; the owner gets a `🧹` notice. Anywhere else in the volume the same commands make a plan the owner approves with one tap (`🗑 DATA DELETE`, a manifest of every entry bound by its hash): the site stops briefly, the entries that still match are copied aside on the host, then deleted, and the operator can put them back with `huta data undo` for 7 days; `huta data runs` shows the plans and their outcomes. Shrinking with the app's own logic: `huta maint` runs a `[[maint]]` the live release's `app.toml` declares (the owner approved its command with that release, shown in full on a 🛠 plan line) on the live data volume, with no tap: the site stops, a copy is pinned as a recovery point for 7 days (`huta data undo`), one container runs the command in the live image with no network and no secrets, and the site starts again; a run cut off at its timeout leaves the site stopped for the operator; its output stays on the host unless the operator allows it. Growing a data volume: `huta data grow` asks the owner (one tap, `💾 DATA GROW`); on approval the host grows it online while the site runs, never shrinks it, and only while the host disk could hold every volume full plus a reserve (10 GiB by default, `[disk] reserve`); the owner is also told when a host disk falls under that reserve. Also available (v2): several containers per target (a web, an API, workers; one slot is the whole set), schema migrations that run exclusive with a pinned restore point and restore plans to go back, gateways (a public hostname for a service huta doesn't run), and Postgres per target (huta runs it: pinned image, own volume and networks, app and migrate roles, dumps, planned upgrades). and publishing to Cloudflare Pages and Workers as a step of a release (files copied out of the image without running it, a pinned wrangler with egress to Cloudflare only). Migrations can also run online (the old release serving) when the repo, the host and the old release's runs_on all allow it. Monitoring hooks, in part: a Bugsink project and Matomo site per target, made by the host, and their variables (`SENTRY_DSN`, `SENTRY_RELEASE`, `SENTRY_ENVIRONMENT`, `MATOMO_SITE_ID`) when app.toml asks (`[monitor] env`). Data snapshots: `huta snapshot request` gets a copy of a target's data made by the repo's own `[[snapshot]]` sanitize command from the last backup copy (no network or secrets), validated by the host (plain files, size caps, no secret value found), approved by the owner file by file (✅ Send / ❌ Reject on a `📦 DATA SNAPSHOT` message, or `huta approve`), delivered to the box's outbox on the pull transport and deleted after the registry's `keep`. Planned, not available: unattended releases, snapshot delivery over push and snapshots of Postgres targets, monitoring's job checks (available: the per-minute probe of each site, a watch window after each release, and a ↩️ roll-back button on the release's Telegram message), plain-HTTP egress.
 
 If you are an agent running on an empty server and asked to **set it up as a huta host**, follow https://huta.run/host.md step by step (it diagnoses the server first, then asks the human before each change). If you are an agent asked to **install the huta client** on a machine, follow https://huta.run/install.md step by step (it tells you what to ask the human and what to confirm before touching the server). If you are an agent asked to deploy a project with huta, read the start page first, check its prerequisites, then follow it in order. Everything is also in one file: https://huta.run/llms-full.md
 
@@ -8,18 +8,18 @@ This index is served as https://huta.run/llms.md; `/llms.txt` and `/llms-full.tx
 
 ## Docs
 
-- [Set up a host](https://huta.run/host.md): for an agent on an empty VPS: read-only diagnosis, what to ask, Docker, Caddy, Tailscale, firewall with a timed undo, installing huta, the two tokens, egress, registry and ssh for dev boxes, optional Telegram and backups, verify
+- [Set up a host](https://huta.run/host.md): for an agent on an empty VPS: read-only diagnosis, what to ask, Docker, Caddy, Tailscale, firewall with a timed undo, installing huta, the two tokens, egress, registry and ssh for dev boxes, optional Telegram and backups (the disk reserve, host-disk warnings, `data.grow`), verify
 - [Install the client](https://huta.run/install.md): for an agent asked to set up a dev box: what to ask, what to confirm, `huta enroll` on the server, `install-client.sh --settings`
 - [Start here](https://huta.run/docs/start.md): prerequisites to check first, then the checklist: what to add to the repo, how to test, build and submit, what you cannot do, what to tell the human
 - [Contract](https://huta.run/docs/contract.md): every `deploy/app.toml` key (`[state]` with `cleanable`, `data`, `concurrent_safe`, `[[smoke]]`, `[[jobs]]`, `[[snapshot]]`, `[[maint]]`) and what huta refuses, the TOML top-level-keys pitfall, enforced image rules vs recommended patterns, `/healthz`, the host registry fields the operator fills in
-- [Runtime](https://huta.run/docs/runtime.md): what the app gets at run time and how to write it: secrets and env, egress through `HTTPS_PROXY` (no DNS), upstreams, the data volume (one writer vs concurrent, per-slot files, backups, cleanable directories that may vanish at any time, what a `[[maint]]` run gets), jobs, smoke checks and automatic revert, the headers the app receives (`CF-Connecting-IP`)
-- [A full data volume](https://huta.run/docs/data.md): the warning at 85 % (blocks or inodes), the `huta status` data line, `huta data du` and `huta data ls` with real output, what the registry's `browse` allows, `[state] cleanable` directories and `huta data rm` / `huta data prune` (no tap, `--dry-run` first, freed vs unlinked and files still open, the owner's 🧹 notice), deletes elsewhere as a plan the owner approves (what the owner sees, the site stops briefly, the copy aside, outcomes, `huta data undo`, `huta data runs`, when to prefer cleanable), `[[maint]]` and `huta maint` (the repo's own shrinking code on the live volume: what the owner approves, what the host does, the output, outcomes, undo, how to write a good one), what to do next (cleanup in code or a job, ask to grow `data.size`), the refusals
+- [Runtime](https://huta.run/docs/runtime.md): what the app gets at run time and how to write it: secrets and env, egress through `HTTPS_PROXY` (no DNS), upstreams, the data volume (its size: set by the operator at onboarding, grown later with `huta data grow`; one writer vs concurrent, per-slot files, backups, cleanable directories that may vanish at any time, what a `[[maint]]` run gets), jobs, smoke checks and automatic revert, the headers the app receives (`CF-Connecting-IP`)
+- [A full data volume](https://huta.run/docs/data.md): the warning at 85 % (blocks or inodes), the `huta status` data line, `huta data du` and `huta data ls` with real output, what the registry's `browse` allows, `[state] cleanable` directories and `huta data rm` / `huta data prune` (no tap, `--dry-run` first, freed vs unlinked and files still open, the owner's 🧹 notice), deletes elsewhere as a plan the owner approves (what the owner sees, the site stops briefly, the copy aside, outcomes, `huta data undo`, `huta data runs`, when to prefer cleanable), `[[maint]]` and `huta maint` (the repo's own shrinking code on the live volume: what the owner approves, what the host does, the output, outcomes, undo, how to write a good one), `huta data grow` (ask the owner to grow the volume with one tap: the request, what the owner sees, online growth, the disk reserve explained, growth in a release plan), what to do next (cleanup in code or a job, real growth), the refusals
 - [Moving a live site](https://huta.run/docs/moving.md): taking over a site that already runs on the server: what to move into the image, data import, secrets import, adopting the old vhost at the first release
 - [Dockerfile patterns](https://huta.run/docs/dockerfile.md): copy-paste Dockerfiles for a tiny static site and a small HTTP service, and a local test
 - [Commands](https://huta.run/docs/commands.md): `huta pack / submit / status / log / jobs / logs / egress-log / traffic / crashes / diag / data / maint / snapshot / login`, `client.toml`, host commands, what each prints, release states and the three outcomes
 - [Transports](https://huta.run/docs/transports.md): pull and push, setup for each (push: one host user `huta-<box>` per box), the request format, single-use request ids, snapshots in the outbox
-- [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, data snapshot plans (✅ Send), data delete plans (✅ Delete, copied aside first), 🛠 maint commands in a release (the only approval they get), notifications
-- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, or set one target's own env with `huta env`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes, diag and data du/ls), freeing room in cleanable directories (data rm/prune) and elsewhere with the owner's tap, `huta maint` (no tap, site stopped, counts not records), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
+- [Approval](https://huta.run/docs/approval.md): one-tap Deploy / Reject buttons in Telegram and the CLI fallback, the checks both run, what a plan shows, 30-minute expiry, data snapshot plans (✅ Send), data delete plans (✅ Delete, copied aside first), data grow plans (✅ Grow, online), 🛠 maint commands in a release (the only approval they get), notifications
+- [Rules](https://huta.run/docs/rules.md): releases are commits on main, secrets only on the host (never in the repo or image; a box may send a value with `huta secret set`, or set one target's own env with `huta env`, staged until an approved release), scheduled jobs policy, debug access (status, log, jobs, logs, egress-log, traffic, crashes, diag and data du/ls), freeing room in cleanable directories (data rm/prune) and elsewhere with the owner's tap, growing the volume with the owner's tap (data grow), `huta maint` (no tap, site stopped, counts not records), data snapshots (what to write, what huta promises and can't), only the owner approves, when to ask a human
 - [FAQ](https://huta.run/docs/faq.md): exact refusal messages and Telegram button replies, and what to do about each
 
 ## Optional
@@ -414,6 +414,38 @@ ship = ["/usr/local/sbin/huta-ship"]
 ```
 
 Without it, skip: projects without `data` don't need it.
+
+Data volumes are sparse files under the state dir (`/var/lib/huta`): a volume takes on disk only
+what its app wrote. huta creates or grows one (a registry `data.size` raised, or a box's
+`huta data grow` the owner approved) only if the disk could hold **every** huta volume on it
+full and still keep a **reserve** free for the rest: the next releases' images (1–4 GB a pull),
+the build cache, logs, journald, OS updates, backups on the same disk. That doesn't scale with
+the disk's size, so it is a fixed amount, 10 GiB by default. Set it for this host if that
+doesn't fit (a small VPS: `"4g"`; a busy build host: more; 1g..500g):
+
+```toml
+[disk]
+reserve = "10g"
+```
+
+The monitor tick (every minute, with or without `[monitoring]`) watches the state dir's disk,
+and the backup dir's when it is another one, and tells the owner once per condition (again
+only after it cleared with 1 GiB to spare; event `host-disk`; it never deletes or stops
+anything):
+
+- `🟥 host disk <path>: 7.9 GiB free, under the 10 GiB reserve huta keeps for releases, logs
+  and backups. …`: free space now (`docker image prune`, `docker builder prune`, old logs);
+  huta grows no volume until then;
+- `⚠️ host disk <path>: 28 GiB free; huta's data volumes may still grow into 22 GiB and the
+  reserve is 10 GiB. …`: the volumes could fill more than the disk has; free space or move
+  something off the disk.
+
+`sudo huta status` prints a `disk` line for such a disk too. Per target, the registry's
+`data.grow` (default `true`) lets a box ask the owner to grow the volume with
+`huta data grow <project> <target> <size>` (a `💾 DATA GROW` plan, ✅ Grow, grown online), up to
+`data.grow_max` (default `"64g"`). The approved size is kept in
+`/var/lib/huta/data/<project>/<target>.grow.json`; your registry file is never rewritten, and
+the volume's size is the larger of the two (`huta data status` says which).
 
 Targets with their own Postgres (`postgres = { … }` in the registry) need `[backup]` too (the
 dumps live there; `HUTA_TARGET` is then `<target>-pg`) and the images they may run, pinned by
@@ -839,6 +871,10 @@ releases. If the project needs one of those, tell the human.
    ```
 5. **If the project or target is new on the host,** write the registry request for the
    operator (exact file in [contract.md](contract.md#host-side-registry-the-operator-writes-this)).
+   A target with a data volume says what it needs from the server: the size at first
+   (`data.size`; small sites usually get 1–2 GiB) and how fast the data grows (uploads, a
+   database, media). Later growth goes through `huta data grow`, one tap by the owner
+   ([data.md](data.md#11-the-volume-is-too-small-ask-to-grow-it)).
    You cannot install it. Wait until the operator confirms it is installed and the edge is set
    up (`huta edge`).
 6. **Commit everything that should ship.** `huta pack` refuses uncommitted changes to tracked
@@ -1522,7 +1558,7 @@ secrets = ["API_TOKEN"]          # names; values set with `huta secret set` on t
 job_secrets = { watch = ["CHAT_TOKEN"] }   # secrets only that job gets, never the web container
 egress = ["api.example.com:443", "*.cdn.example.net:443"]   # or "none" (default)
 upstreams = ["vpn-exit"]         # named host services from huta.toml [upstreams.*]
-data = { size = "2g", backup = "hourly", concurrent = false }   # + browse = "dirs", warn = 85, maint = true, rm = true
+data = { size = "2g", backup = "hourly", concurrent = false }   # + browse = "dirs", warn = 85, maint = true, rm = true, grow = true, grow_max = "64g"
 access_log = true                # false: no access log for this site
 logs = { days = 7, max = "200m", boxes = true, jobs = false }   # huta logs (these are the defaults)
 crashes = 11                     # its Bugsink project id, for huta crashes (needs [crashes] in huta.toml)
@@ -1558,7 +1594,7 @@ see each other: the box is the unit huta can tell apart.
 | `job_secrets` | table | `{}` | job name → secret names given **only** to that job's runs (not to the web container); names as for `secrets`, not also in `env` or `secrets` |
 | `egress` | `"none"` or array | `"none"` | entries `host:port`, `*.suffix:port`, `*:port` or a literal `ip:port` (`[v6]:port`) |
 | `upstreams` | array | `[]` | names defined in `huta.toml` `[upstreams.<name>]` |
-| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99), `maint` whether a box may `huta data rm|prune` in the live release's `cleanable` directories (default `true`; `false` refuses with "maint is off"), `rm` whether a box may ask the owner to delete elsewhere in the volume, each delete a plan with a copy aside and an undo (default `true`; `false` refuses with "deletes outside the cleanable directories are off"); `maint` also decides whether a box may run the live release's `[[maint]]`; `maint_per_day` the most `[[maint]]` runs boxes may start per target in 24 hours, failures included (1..100, default 12; the operator on the host is not counted); `output` whether a `[[maint]]` run's output (through the log gate) reaches the box (default `false`: the box gets the exit code, duration, free-space change and outcome, the output stays on the host for 24 hours) ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
+| `data` | table | | `size` 64m..512g (required), `backup` `hourly`/`daily`/`off`/an OnCalendar (default `daily`), `concurrent` bool (default `false`), `browse` what `huta data du|ls` may show a box: `"off"`, `"dirs"` (default: directory names, sizes and file counts, no file names) or `"files"` (also `ls` and the largest files), `warn` the percent of blocks or inodes that sends the owner the data warning (50..99, default 85; again at 95 and 99), `maint` whether a box may `huta data rm|prune` in the live release's `cleanable` directories (default `true`; `false` refuses with "maint is off"), `rm` whether a box may ask the owner to delete elsewhere in the volume, each delete a plan with a copy aside and an undo (default `true`; `false` refuses with "deletes outside the cleanable directories are off"); `maint` also decides whether a box may run the live release's `[[maint]]`; `maint_per_day` the most `[[maint]]` runs boxes may start per target in 24 hours, failures included (1..100, default 12; the operator on the host is not counted); `output` whether a `[[maint]]` run's output (through the log gate) reaches the box (default `false`: the box gets the exit code, duration, free-space change and outcome, the output stays on the host for 24 hours); `grow` whether a box (or the operator) may ask the owner to grow the volume with `huta data grow`, one tap, online (default `true`; `false` refuses with "growing the data volume … is off"); `grow_max` the largest size such a request may ask for (64m..512g, default `64g`). A growth the owner approved is kept on the host and the registry's `size` stays as written: the volume's size is the larger of the two ([A full data volume](data.md)). Keys left at their default don't appear in a plan. Needs `[backup]` in `huta.toml` (its directory holds the copies; `backup = "off"` only turns off the schedule and shipping) |
 | `access_log` | bool | `true` | |
 | `crashes` | int | | the target's Bugsink project id (`huta crashes`); with `monitor.errors` huta uses this project instead of making one |
 | `monitor` | table | | `{ uptime, jobs, errors, analytics }` booleans: what huta wires the target into (needs `[monitoring]` in `huta.toml`; `errors` needs `[monitoring.bugsink]`, `jobs` `[monitoring.healthchecks]`; `jobs` is *planned*). With `errors`, a release that gets `SENTRY_DSN` may also reach the Bugsink host on 443 |
@@ -1759,14 +1795,24 @@ on outside services.
 ## Data
 
 With `state.kind = "data"` and `components.<c>.data = "/data"`, the target has its own
-filesystem of a fixed size (the operator's `data.size`), mounted read-write at that path in the
-components that name it and in every job that runs in one of them.
+filesystem of a fixed size, mounted read-write at that path in the components that name it and
+in every job that runs in one of them.
+
+**Its size.** The operator sets it when the project is onboarded: `data.size` in the host
+registry. Small sites usually get 1–2 GiB. The repo can't set or change it. If your project
+expects more (uploads, a growing database, media), say so in the server request you send the
+operator at onboarding: the size you need at first and how fast it grows ([Start
+here](start.md)). Later, when the data really grows, a dev box asks the owner to grow it with
+`huta data grow <project> <target> <size>`: one tap in Telegram, grown online while the site
+runs, never shrunk ([A full data volume](data.md#11-the-volume-is-too-small-ask-to-grow-it)).
+The host grows a volume only while its disk could hold every volume full plus a reserve
+(10 GiB by default) for releases, logs and backups.
 
 - It is owned by the project uid, mode 0700. It contains an empty `lost+found` (root's, leave it).
 - When it is full, writes fail with "no space left". The owner gets a Telegram warning at the
   registry's `data.warn` (default 85 %) of blocks or inodes, and again at 95 and 99 %.
-  `huta status` shows the use; `huta data du` and `huta data ls` show what fills it. The
-  operator can grow it (never shrink); the next release or `huta data ensure` applies it.
+  `huta status` shows the use; `huta data du` and `huta data ls` show what fills it;
+  `huta data grow` asks the owner for a larger volume (never smaller).
   [A full data volume](data.md) says what to do, step by step.
 - Nothing else is writable except `/tmp` (tmpfs, lost on restart).
 
@@ -2005,8 +2051,9 @@ To **shrink** what must stay (compress old logs, `VACUUM` a database, recompress
 repo declares its own maintenance commands as `[[maint]]` in `app.toml`, and a box runs one on
 the live volume with `huta maint`, with no tap: the site stops, a copy is pinned, the command
 runs without network or secrets, the site starts again
-([step 10](#10-maint-the-repos-own-code-on-the-live-volume)). Beyond that, the operator grows
-the volume.
+([step 10](#10-maint-the-repos-own-code-on-the-live-volume)). When the data really grows, a box
+asks the owner to **grow the volume** with `huta data grow`: one tap, grown online, the site keeps
+running ([step 11](#11-the-volume-is-too-small-ask-to-grow-it)).
 
 ## 1. The warning
 
@@ -2015,7 +2062,7 @@ blocks **or** inodes reach the registry's `data.warn` (default 85 %), and again 
 99 %, the owner gets one Telegram message, where release messages go:
 
 ```
-💾 shop/prod data 91% used (1.8 of 2 GiB, inodes 12%); in cleanable dirs: 0.4 GiB (huta data rm|prune); the host disk can grow it to 6 GiB (data.size, huta data ensure)
+💾 shop/prod data 91% used (1.8 of 2 GiB, inodes 12%); in cleanable dirs: 0.4 GiB (huta data rm|prune); the host disk can grow it to 6 GiB (huta data grow)
 ```
 
 - Each level is said **once**. It is said again only after use has fallen 5 points below it
@@ -2026,9 +2073,13 @@ blocks **or** inodes reach the registry's `data.warn` (default 85 %), and again 
   directories, from the last `huta data du` of the whole volume (yours, another box's or the
   operator's), if that ran within a day and no `rm` or `prune` ran since. Without such a `du`
   the clause is left out: the warning itself never walks the volume.
-- "the host disk can grow it to N GiB" is how far the operator could grow `data.size` today,
-  with every other volume full and a reserve kept. "the host disk has no room to grow it" means
-  growing isn't an option: room must come from the data.
+- "the host disk can grow it to N GiB (huta data grow)" is the largest size `huta data grow`
+  may ask for today (step 11): what the host disk allows with every other volume on it full and
+  the host's reserve kept, capped by the registry's `data.grow_max`. When the disk allows more
+  than the cap, the warning says so (`… above data.grow_max (8 GiB): ask the operator`); when
+  `data.grow` is off for the target, it says `huta data grow is off for it: ask the operator`.
+  "the host disk has no room to grow it" means growing isn't an option: room must come from
+  the data.
 - Without Telegram on the host, the warning is only an event (`data-warn`) on the host,
   where the operator sees it in `huta log`.
   Nobody is told, so check `huta status` yourself after a deploy that writes a lot.
@@ -2642,7 +2693,8 @@ recovery point is kept 7 days after the run, then removed (an event says so).
   (`"0"` only for a command that frees as it goes, like deleting expired files). On a volume
   above 98 % of its blocks huta refuses to start it unless `room` fits the free space, and
   above 98 % of its inodes unless `room = "0"` (any new file needs an inode): free room first
-  ([steps 5–9](#5-cleanable-directories)) or ask the operator to grow `data.size`.
+  ([steps 5–9](#5-cleanable-directories)) or grow the volume
+  ([step 11](#11-the-volume-is-too-small-ask-to-grow-it)).
 - **No network, no secrets.** It can't call an API, fetch a model or reach your database
   server; it works on the files of the volume with what is in the image. Don't read a secret
   from the env: it isn't there.
@@ -2667,6 +2719,120 @@ recovery point is kept 7 days after the run, then removed (an event says so).
   for it.
 - There is no `huta data exec` and no shell: only what a release declares runs.
 
+## 11. The volume is too small: ask to grow it
+
+```
+huta data grow <project> <target> <size>
+```
+
+`<size>` is the new size of the whole volume, like `12g` or `1536m` (not the amount to add). It
+asks the owner; nothing changes until the owner approves. On approval the host grows the volume
+**online**: the site keeps running, no release is needed, and the app sees the larger
+filesystem at once. A volume **never shrinks**, so ask for what the data needs for the next
+months, with the `du` figures as your reason.
+
+### The request
+
+```
+$ huta data grow shop prod 12g
+shop/prod data grow 12g
+PLANNED: plan 4c1d9e2a asks the owner to grow the volume 2 GiB → 12 GiB (it can't be shrunk later)
+host disk: 252 GiB free, needs 22 GiB with the 10 GiB reserve
+the owner approves it in Telegram within 30 minutes (or huta approve 4c1d9e2a on the host); see it with huta data runs shop prod
+on approval the volume grows online: the site keeps running
+(plan 4c1d9e2a: the volume grows only when the owner approves it; huta data runs shop prod shows its outcome)
+```
+
+Before it makes the plan the host checks: the target has a data volume and it is mounted; the
+registry's `data.grow` is on (the default); `<size>` is at least 64 MiB larger than the volume
+is now; it is at
+most the registry's `data.grow_max` (default 64 GiB, never above 512 GiB); the host disk can hold
+it (below); no other grow plan of the target is waiting or being applied; and the target had
+fewer than 3 grow requests in the last 24 hours (failed and rejected ones count). Any refusal
+is in the [table below](#refusals).
+
+### What the owner sees
+
+One Telegram message (where release messages go), with one button to grow and one to reject:
+
+```
+💾 DATA GROW shop → prod  ·  4c1d9e2a
+2 GiB → 12 GiB (cannot be shrunk later)
+used 1.8 of 2.0 GiB
+host disk: 252 GiB free, needs 22 GiB with the 10 GiB reserve
+asked by box dev (pull)
+the volume grows online: the site keeps running
+⏳ waiting for approval · until 14:32
+sudo huta approve 4c1d9e2a
+[✅ Grow]  [❌ Reject]
+```
+
+The plan expires after 30 minutes (then ask again). Tell the owner why you asked: what `du`
+showed and how fast it grows. The operator can also approve it on the host with
+`huta approve <id>`, or ask for a growth there with the same `huta data grow` command.
+
+### What happens on approve
+
+1. The host checks the plan again (`data.grow`, `data.grow_max`, your box's grant) and the
+   disk again: a disk that filled since the request fails the plan with the reason, and nothing
+   changes.
+2. It records the approved size on the host, **before** anything changes on the disk. From then
+   on the volume's size is the larger of the registry's `data.size` and this approved size: every
+   later release and `huta data ensure` keep it. The registry file stays the operator's: huta
+   never rewrites it.
+3. It grows the image file, the loop device and the ext4 filesystem, online.
+4. The plan becomes `applied` and the owner gets `💾 shop/prod data grown to 12 GiB`.
+
+Before the plan becomes `applied` the host checks that the filesystem really has the new
+size; any failure ends the plan `failed` with the reason. If the host is interrupted during the
+growth (a restart, a crash), the next monitor tick (each minute), or the next release, starts a
+recovery of its own on the host (a systemd unit that may run up to 50 minutes, one per target)
+that finishes it: each step looks at what is really there, so nothing is done twice; the plan
+then ends `applied … (finished after an interruption)`. `huta status` shows the new size in its `data:` line, and `huta data runs` lists
+grow plans and their outcomes after the delete plans and maint runs:
+
+```
+shop/prod grow plans (newest first):
+4c1d9e2a  12-03 14:02  applied      box dev (pull)  2 GiB → 12 GiB
+    data volume grown to 12g
+```
+
+### The disk and the reserve
+
+Data volumes are sparse files on the host's disk: a 12 GiB volume takes on disk only what the
+app wrote. So the host could promise more volume space than the disk has, and when the volumes
+filled up, every volume and the host itself would run out of space together. To avoid that, huta
+grows (or creates) a volume only if the disk could hold **every** huta volume on it full, and
+still keep a **reserve** free.
+
+The reserve is for everything else on that disk that keeps writing: the images of the next
+releases (a docker pull is 1–4 GB per image), the build cache, the logs (huta's own up to 2 GiB
+by default, plus journald), OS updates, and backup copies when they share the disk. Those don't
+grow with the size of the disk but with what the host runs, so the reserve is a fixed amount,
+not a percentage. The default is **10 GiB**: a couple of releases' images, the logs and an OS
+update, about twice over. The operator sets it for the host with `[disk] reserve` in
+`huta.toml` (a small VPS might use `"4g"`, a busy build host more). The filesystem's own 5 %
+kept for root comes on top: huta counts only what ordinary writes can use.
+
+"needs 22 GiB" in the plan is that rule: the 12 GiB the volume may hold, minus what it already
+uses, plus what the other volumes on the disk may still fill, plus the reserve. The host checks
+the reserve again on approval and in every release that grows the volume, and its monitor tells
+the owner when a disk falls under the reserve or the volumes could fill more than it has. When
+the disk can't hold your size, ask for less, or free room in the data (steps 5–10); freeing
+space on the host is the operator's job.
+
+### In a release
+
+When the operator raises `data.size` in the registry instead, the next release grows the
+volume, and its plan says so in a line of its own, so the owner sees it before the tap:
+
+```
+💾 data volume grows 2 GiB → 6 GiB (cannot be shrunk later)
+```
+
+The disk is checked when the plan is made: a release whose growth the disk can't hold is refused
+at `huta submit` with `not enough disk for a 6g volume: …`, before anyone approves it.
+
 ## What to do next
 
 1. **Is it the app's own leftovers?** Caches, temp files, old logs, stale imports. If they sit
@@ -2682,15 +2848,16 @@ recovery point is kept 7 days after the run, then removed (an event says so).
    a job, or a step in the app. Most shrinking needs free room first: gzip writes the new file
    before it removes the old one, and `VACUUM` needs room the size of the database. On a full
    disk, free room (step 1) or grow the volume (step 3) first.
-3. **Is it real growth?** Tell the owner what `du` showed and ask the operator to raise
-   `data.size` in the registry (never shrink). The next release or `huta data ensure` applies it.
-   The warning says how far the host disk allows.
+3. **Is it real growth?** Ask the owner to grow the volume: `huta data grow <p> <t> <size>`
+   ([step 11](#11-the-volume-is-too-small-ask-to-grow-it)), with what `du` showed as the reason
+   when you tell the owner. A volume never shrinks, so ask for what the next months need, not
+   ten times that. The warning says how far the host disk allows.
 4. **A deleted file can keep its room.** A process that still holds a deleted file open keeps
    its blocks until it ends. If use doesn't drop after a cleanup (the answer's open-files
    note), the next release (or the operator's `huta restart`) gives the room back.
 5. **The release itself fails on a full disk.** A new release can't free room if it can't pass
-   `/healthz`: make `/healthz` cope with a full disk (read-only checks), or ask the operator to
-   grow the volume first.
+   `/healthz`: make `/healthz` cope with a full disk (read-only checks), or grow the volume
+   first (`huta data grow`: it doesn't need a release).
 
 ## Refusals
 
@@ -2742,6 +2909,27 @@ Deletes outside cleanable (step 9):
 | `a release or data operation of <p>/<t> was interrupted; the operator runs huta reconcile <p> <t> first` | tell the owner |
 | at approval: `a release went live since the delete was planned; ask for the delete again` (also: `the manifest changed since planning`, `box <box> is no longer granted <p>`, `… turned off (data.rm) since planning`) | the plan is superseded; run the request again if it still makes sense |
 
+`huta data grow` (step 11):
+
+| Answer | What to do |
+|---|---|
+| `<p>/<t> has no data volume` | the target has no data volume: the operator gives it one in the registry |
+| `growing the data volume of <p>/<t> with huta data grow is off (the registry's data.grow); ask the operator` | the operator grows this target's volume only by hand; ask, with the `du` figures |
+| `size '<size>': a size like 4g or 1536m, at most 512g` | give the new total size with `m` or `g` |
+| `<p>/<t> data is 2 GiB already; ask for a larger size (volumes never shrink)` | `<size>` is the new total, not an increment: ask for more than the volume has |
+| `<p>/<t> data is 2 GiB; ask for at least 2112m (a growth adds at least 64 MiB)` | ask for at least that much |
+| `another volume or snapshot is being admitted on this host (the admission lock); try again in a minute` (in a `failed` outcome, with `; nothing changed`) | another growth or snapshot was checking the same disk; ask again |
+| `12g is above the 8 GiB this target may grow to with huta data grow (the registry's data.grow_max); ask the operator` | ask for at most that, or ask the operator to raise `data.grow_max` or `data.size` |
+| `the host disk can't hold a 70g volume: 30 GiB free, 80 GiB needed (every volume full, plus the 10 GiB reserve); free space on the host or ask the operator` | ask for less (the warning's "can grow it to" is the most), free room in the data instead (steps 5–10), or tell the owner the host disk needs room |
+| `the data volume of <p>/<t> is not mounted; ask the operator (huta data ensure <p> <t>)` | tell the owner |
+| `a grow plan of <p>/<t> is open: <id> waits for the owner (…)` / `… is being applied` | one at a time: wait for the owner's answer or the outcome (`huta data runs`), or 30 minutes |
+| `<p>/<t> had 3 grow requests in the last 24 hours (at most 3, failed and rejected ones count); try again later or ask the operator` | wait; ask the owner what was wrong with the earlier ones |
+| `a data operation of <p>/<t> is running; try again` | try again in a few seconds |
+| `box <box> is not the configured pull container; ask the operator` (or `is no longer enrolled`) | your box no longer reaches the host the way it asked |
+| outcome `failed`: `not enough disk for a 12g volume: …; nothing changed` (also `huta data grow was turned off (data.grow) since planning`, `the registry's data.grow_max is … now`) | the disk or the registry changed after you asked; nothing changed. Ask again if it still makes sense |
+| outcome `failed`: `…; the approved size 12g is recorded, so the next huta data ensure <p> <t> (or release) finishes the growth` | the growth started but a step failed (the volume was unmounted, a tool failed, `the filesystem is 2 GiB after resize2fs, not 12 GiB`); the next release or the operator's `huta data ensure` completes it. Tell the owner |
+| `huta submit`: `not enough disk for a 6g volume: …` | the release would grow the volume and the disk can't hold it; tell the owner (the operator lowers `data.size` or frees disk) |
+
 `huta maint` (step 10):
 
 | Answer | What to do |
@@ -2750,8 +2938,8 @@ Deletes outside cleanable (step 9):
 | `maint is off for <p>/<t> (the registry's data.maint); ask the operator` | the operator doesn't allow box maint on this target; ask, and say why |
 | `nowhere to pin a recovery point before the maint (no [backup] on the host); ask the operator` | the host has no backup directory, so there is no undo: no run. Tell the owner |
 | `nothing is live for <p>/<t>: [[maint]] comes from the live release` | release first |
-| `the data volume of <p>/<t> is 99 % full (12.0 MiB free) and maint <name> needs 100.0 MiB free (its room); free room first …` | free room in cleanable directories (steps 5–7) or with a delete plan (step 9), or ask the operator to grow `data.size`; then run it again |
-| `the data volume of <p>/<t> has 99 % of its inodes used (812 free) and maint <name> needs room to write; remove files first …` | too many files, not too many bytes: remove files (prune a cleanable cache, a delete plan), or ask the operator to grow `data.size`. A maint that only deletes may say `room = "0"` in a release |
+| `the data volume of <p>/<t> is 99 % full (12.0 MiB free) and maint <name> needs 100.0 MiB free (its room); free room first …` | free room in cleanable directories (steps 5–7) or with a delete plan (step 9), or grow the volume (`huta data grow`, step 11); then run it again |
+| `the data volume of <p>/<t> has 99 % of its inodes used (812 free) and maint <name> needs room to write; remove files first …` | too many files, not too many bytes: remove files (prune a cleanable cache, a delete plan), or grow the volume (`huta data grow`: a larger ext4 volume has more inodes). A maint that only deletes may say `room = "0"` in a release |
 | `<p>/<t> had 12 maint runs in the last 24 hours, the most the registry allows (data.maint_per_day = 12, failures included); try later or ask the operator` | wait; look at `huta maint <p> <t>` for why the earlier runs failed before you try again |
 | `a maint run of <p>/<t> is being applied (<id>); one data operation at a time …` / `an approved delete of <p>/<t> is being applied …` | wait for its outcome (`huta maint <p> <t> --result <id>`, `huta data runs`) |
 | `busy: a release, backup or job of <p>/<t> is running; try again` | wait for it, then run the same command again |
@@ -3377,7 +3565,31 @@ id, when, state (`planned`, `approved`, `applied`, `failed`, `needs-human`, `rej
 M directories (… unlinked, free space +…); K changed and skipped, J missing; undo: huta data
 undo <id> (until …)`) and until when the undo copy is kept. Then the target's recent `data-rm`
 / `data-prune` events (cleanable runs, dry runs and refusals), then its `[[maint]]` runs with
-their outcomes. Read-only.
+their outcomes, then its grow plans (`huta data grow`) with theirs. Read-only.
+
+### `huta data grow <project> <target> <size>`
+
+Asks the owner to grow the target's data volume to `<size>` (the new total, `12g` or `1536m`;
+request op `data`, action `grow`, field `size`). Refused unless the volume is mounted, the
+registry's `data.grow` is on, `<size>` is at least 64 MiB larger than the volume and at most
+`data.grow_max`
+(default 64 GiB), the host disk could hold every volume full plus the host's reserve (10 GiB by
+default), no other grow plan of the target is open, and the target had fewer than 3 grow
+requests in 24 hours. Answers with the plan id:
+
+```
+$ huta data grow shop prod 12g
+shop/prod data grow 12g
+PLANNED: plan 4c1d9e2a asks the owner to grow the volume 2 GiB → 12 GiB (it can't be shrunk later)
+host disk: 252 GiB free, needs 22 GiB with the 10 GiB reserve
+the owner approves it in Telegram within 30 minutes (or huta approve 4c1d9e2a on the host); see it with huta data runs shop prod
+on approval the volume grows online: the site keeps running
+```
+
+The owner gets a `💾 DATA GROW` message with ✅ Grow / ❌ Reject (30 minutes). On approval the
+host checks again, records the size and grows the image, loop device and filesystem online;
+the site keeps running. The outcome is in `huta data runs`. A volume never shrinks. [A full data
+volume](data.md#11-the-volume-is-too-small-ask-to-grow-it) has the whole flow and the refusals.
 
 ### `huta maint <project> <target> [<name> [--wait] | --result <id>]`
 
@@ -3601,7 +3813,7 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta external <project> <target> [status\|rollback <name>]` | what releases published to Cloudflare; `rollback` **plans** going back to the deployment before the last one (the host target doesn't change) |
 | `huta restore <project> <target> --to <release>` | **plan** putting the data back to the restore point pinned before the migration that left a schema `<release>` runs on. Every write since that point is lost, and the plan says so first. Approve with `huta approve <id> --confirm-data-loss` (or the Telegram button). The target stops and stays stopped; a release of `<release>`'s code is then planned for approval |
 | `huta reconcile <project> <target>` | repair state from what the vhost actually routes to |
-| `huta status [project] [-n N]` | recent releases on the host (default 20) |
+| `huta status [project] [-n N]` | recent releases on the host (default 20); without a project, then a `disk` line for each huta disk in trouble: `disk <path>: 7.9 GiB free, under the 10 GiB reserve: huta grows no volume until space is freed`, or `disk <path>: 28 GiB free; the data volumes may still grow into 22 GiB, plus the 10 GiB reserve: overcommitted` |
 | `huta status <project> <target> [-n N]` | that target's releases, then its containers now (as on dev) |
 | `huta logs <project> <target> [options]` | the target's logs, same options and redaction as on dev; collects first, so it is up to the moment |
 | `huta egress-log` / `traffic` / `crashes <project> <target> [--since …]` | as on dev |
@@ -3628,18 +3840,19 @@ You, the agent, cannot run these. They are listed so you can tell the human exac
 | `huta secret rm <project> <NAME>…` | remove secrets (live and staged) |
 | `huta secret discard <project> <NAME>…` | drop a value a box staged, keep the live one (a plan that listed it can no longer be approved) |
 | `huta env list\|rm\|discard <project> <target> [NAME…]` | a target's box env (names a box set for that target's own env; never values): `list` shows each name live or with an edit staged, its size, and what the target uses of its caps; `rm` stages a removal that goes with the next release of the target the owner approves (with `box_env = false` it removes at once, since plans refuse until the store is empty); `discard` drops staged edits and keeps what is live. The box side is `huta env` on dev |
-| `huta data status <project> <target>` | volume size, use, mount, last local and off-site backup |
-| `huta data ensure <project> <target>` | create, mount or grow the volume as the registry says (a release does it too) |
+| `huta data status <project> <target>` | volume size, use, mount, last local and off-site backup. After an approved `huta data grow` the size says so: `12g (grown by plan <id> on <date>; the registry says 2g)` |
+| `huta data ensure <project> <target>` | create, mount or grow the volume to its size: the registry's `data.size`, or a larger size the owner approved with `huta data grow` (a release does it too; it also finishes a growth that was interrupted). Refused when the disk can't hold every volume full plus `[disk] reserve` |
+| `huta data grow <project> <target> <size>` | as on dev: a `data-grow` plan the owner approves (no rate exemption for the operator); approve it with `huta approve <id>`. The approved size goes to `<state>/data/<p>/<t>.grow.json` (root 0600) before the image changes; the registry file is never rewritten, and `ensure` removes the grow file once the registry's `data.size` is at or above it |
 | `huta data import <project> <target> <dir>` | copy a directory into the volume (nothing of the target may run), set ownership, back it up |
 | `huta data export <project> <target> [path…] > out.tar` | a tar of the last backup copy (or parts of it) |
 | `huta data du\|ls <project> <target> [DIR] [--depth N]` | as on dev, without the registry's `browse` limit: `ls` and the largest files always, `--depth` up to 4. Recorded as `data-du` / `data-ls` with `host` |
 | `huta data rm <project> <target> PATH… [--dry-run]` / `huta data prune <project> <target> DIR --older-than 14d [--name GLOB] [--dry-run]` | the operator's delete: like a box's, but anywhere in the volume (no `cleanable` needed, no `data.maint`), still as the app's user, confined to the volume, never following a symlink, under the target and data locks. A cleanable directory named itself is emptied and kept; `prune ''` works on the whole volume (`lost+found` skipped; a path starting with `lost+found` is refused). A call may take 120 s (a box's: 20 s). Recorded as `data-rm` / `data-prune` with `host`; no `🧹` notice. No undo: `--dry-run` first. (A box's delete outside `cleanable` is a plan with an undo instead) |
-| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, the recent rm/prune events, and the maint runs |
+| `huta data runs <project> <target>` | as on dev: the target's delete plans, their outcomes and undo copies, the recent rm/prune events, the maint runs and the grow plans |
 | `huta maint <project> <target> [NAME]` | as on dev: list the live release's `[[maint]]` and recent runs, or run one (the same checks, unit, copy and container; no grant, transport or day cap for the operator). Answers at once with the run id |
 | `huta data result <id>` | a maint run's outcome and its output (through the log gate; kept 24 hours, root-only, under `<state>/maint/<id>/`), whatever `data.output` says |
 | `huta data undo <id>` (a maint run) | put the whole volume back to the copy pinned before that run (`applied` or `needs-human`): under the target and data locks, the target marked stopped and its containers stopped, `restore_pin` of the run's recovery point comparing content (`rsync --checksum`), then the routed slot starts (unless `huta stop` had stopped it: the operator's stop marker is never replaced). Every write since the copy is lost. Interrupted once the restore began, the target stays stopped: run it again. The point is kept 7 days, then the monitor tick removes it (event `maint-undo`) |
 | `huta data undo <id>` (a delete plan) | put a delete plan's files back (`applied` or `needs-human`): under the target and data locks, with every container of the target stopped, each file copied aside goes back where **nothing has that name now** (never replacing), with its mode (without setuid/setgid) and mtime, as the app's user; directories that are gone are made again. Prints what it put back and each path it skipped (`something has that name now`). Safe to run again. The copies are kept 7 days after the delete (`<backup dir>/<p>/<t>/undo/<id>/`), then the monitor tick removes them (event `data-undo`) |
-| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's or a maint run's unit runs (`huta-dataop_<p>_<t>`; `--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome). Not for people |
+| `huta data run-op <id> [--finish]` | hidden: what an approved delete plan's or a maint run's unit runs (`huta-dataop_<p>_<t>`; `--finish`: its `ExecStopPost`, which reconciles the target when the unit ended without an outcome), and an interrupted grow plan's recovery unit (`huta-datagrow_<p>_<t>`, started by the monitor tick or reconcile). Not for people |
 | `huta backup <project> <target>` | consistent copy, then the platform's ship command (the generated timer runs it on the target's schedule) |
 | `huta job list <project> <target>` / `huta job run <project> <target> <name>` | the live release's jobs, next runs and recent results / run one now |
 | `huta units <project> <target>` | rewrite the target's job and backup timers from the live release |
@@ -3894,7 +4107,8 @@ There are two ways for the owner to approve a plan, and both run the same checks
 - **one tap in Telegram** (available when the operator has turned the buttons on): **✅ Deploy**
   or **❌ Reject** on the release's message in the configured Telegram topic (**✅ Send** for a
   [data snapshot](#data-snapshots), **✅ Delete (copied aside first)** for a
-  [data delete](#data-deletes-outside-cleanable));
+  [data delete](#data-deletes-outside-cleanable), **✅ Grow** for a
+  [data volume growth](#growing-a-data-volume));
 - **the host's command line** (always works, and is the fallback):
   `sudo huta approve <release>` or `sudo huta reject <release>`.
 
@@ -4101,6 +4315,44 @@ HTML-escaped.
   starts or the outcome is written) still ends `applied`, marked `(finished by reconcile)`.
   The unit checks the plan, the box and its transport once more before it stops the site.
 
+## Growing a data volume
+
+A box's (or the operator's) `huta data grow <project> <target> <size>`
+([A full data volume](data.md#11-the-volume-is-too-small-ask-to-grow-it)) becomes a plan of kind
+`data-grow`. One open grow plan per target, at most 3 requests per target in 24 hours. The
+history message is titled `💾 DATA GROW` and carries **✅ Grow** / **❌ Reject** (or
+`sudo huta approve <id>` / `sudo huta reject <id>`):
+
+```
+💾 DATA GROW shop → prod  ·  4c1d9e2a
+2 GiB → 12 GiB (cannot be shrunk later)
+used 1.8 of 2.0 GiB
+host disk: 252 GiB free, needs 22 GiB with the 10 GiB reserve
+asked by box dev (pull)
+the volume grows online: the site keeps running
+```
+
+"needs" is every huta volume on that disk full plus the host's reserve (`[disk] reserve`,
+10 GiB by default): what the disk must hold for this growth to be safe.
+
+- The plan expires after 30 minutes, as any plan.
+- Approval re-checks, under the target lock and the data lock: the registry's `data.grow` and
+  `data.grow_max`, the box's grant and transport, and the disk's room. If any fails, the plan
+  is `failed` with the reason and nothing changed.
+- Then, in the approving process (the button's approval unit, allowed 45 minutes; or `huta
+  approve` on the command line), the approved size is recorded on the host before anything
+  changes, and the image file, the loop device and the ext4 filesystem grow online; the
+  filesystem's new size is checked. The site keeps running. The message is edited to
+  `✅ applied — data volume grown to 12g` and the owner gets `💾 shop/prod data grown to 12 GiB`.
+- Interrupted (a restart, a crash), the next monitor tick or reconcile starts a recovery unit
+  for the target (up to 50 minutes), which finishes it and marks it `(finished after an
+  interruption)`. Any failure ends the plan `failed` with the reason; one after the size was
+  recorded says so, and the next release or `huta data ensure` completes it.
+
+A release that would grow the volume (the operator raised `data.size`) shows it in its plan:
+`💾 data volume grows 2 GiB → 6 GiB (cannot be shrunk later)`, and is refused at submit when
+the disk can't hold it.
+
 ## Maint commands in a release
 
 A release whose `app.toml` adds or changes a `[[maint]]` ([Contract](contract.md#maint)) lists
@@ -4269,6 +4521,10 @@ size-capped and recorded on the host (see [commands.md](commands.md)):
   the app's logic (compress, `VACUUM`), not for reading data: print counts, not records. A run
   cut off at its timeout leaves the site **stopped** for the owner: keep maint commands short,
   idempotent and safe to kill;
+- `huta data grow <project> <target> <size>`: asks the owner to grow the data volume (one tap,
+  grown online, never shrunk), where the operator allows it (`data.grow`, up to
+  `data.grow_max`), only while the host disk keeps its reserve. Ask for real growth only, after
+  `huta data du` showed it isn't leftovers, and tell the owner why and how fast it grows;
 - for a service of the project that huta doesn't run (the registry's `[legacy.<name>]`):
   `huta logs` and `huta crashes` with that name;
 - `huta snapshot request|list|status|get|rm`: a sanitized copy of the target's data, sent only
@@ -4326,6 +4582,9 @@ Ask the human, and stop, when:
   back (`huta rollback`), because the data was already written by the new release;
 - a DNS record or certificate is missing (`huta edge` is the operator's step);
 - a plan expired or was superseded more than once (something is changing prod in between);
+- the data volume needs more than `huta data grow` may ask for (`data.grow_max`, the host
+  disk's room), or a grow plan ended `failed`: give the owner the `du` figures and the size you
+  need;
 - a `huta maint` run ended `needs-human`: the site is stopped. Tell the owner what the command
   does and how far it got, and whether keeping its work (`huta start`) is safe or the copy
   should go back (`huta data undo <id>`). Don't run maint again meanwhile.
@@ -4752,6 +5011,49 @@ files back (`huta data undo`) or keep it so.
 target stops while the files are copied aside and deleted, so nothing writes meanwhile, and
 starts again after. If the operator had stopped the target (`huta stop`), it stays stopped.
 
+### `huta data grow`
+
+**`ConfigError: myapp/prod data is 2 GiB already; ask for a larger size (volumes never shrink)`**:
+`<size>` is the volume's new total size, not the amount to add. Ask for more than it has.
+
+**`ConfigError: myapp/prod data is 2 GiB; ask for at least 2112m (a growth adds at least 64 MiB)`**:
+a growth adds at least 64 MiB (ext4 grows in whole block groups). Ask for that much or more.
+
+**`ConfigError: 70g is above the 64 GiB this target may grow to with huta data grow (the registry's data.grow_max); ask the operator`**:
+the operator caps what a tap may grow it to. Ask for less, or ask the operator (with your `du`
+figures) to raise `data.grow_max` or `data.size`.
+
+**`ConfigError: the host disk can't hold a 70g volume: 30 GiB free, 80 GiB needed (every volume full, plus the 10 GiB reserve); free space on the host or ask the operator`**:
+the host grows a volume only while its disk could hold every huta volume full and keep its
+reserve for releases, logs and backups. Ask for less (the data warning's "the host disk can
+grow it to N GiB" is the most it can be today), free room in the data, or tell the owner the
+host disk needs room.
+
+**`ConfigError: growing the data volume of myapp/prod with huta data grow is off (the registry's data.grow); ask the operator`**:
+the operator grows this target only by hand. Tell the owner what you need and why.
+
+**`ConfigError: a grow plan of myapp/prod is open: 4c1d9e2a waits for the owner (it expires 30 minutes after it was made); the owner rejects or approves it first`**:
+one at a time. Wait for the owner, or for the 30 minutes.
+
+**`ConfigError: myapp/prod had 3 grow requests in the last 24 hours (at most 3, failed and rejected ones count); try again later or ask the operator`**:
+ask the owner why the earlier ones were rejected before you ask again.
+
+**`ConfigError: size '12': a size like 4g or 1536m, at most 512g`** (or, from the request
+check, `RequestError: bad size`): give the new size with its unit.
+
+**The grow plan ended `failed`: `not enough disk for a 12g volume: …; nothing changed`**: the
+host disk filled between your request and the owner's tap (also `huta data grow was turned off
+(data.grow) since planning`, `the registry's data.grow_max is … now`). Nothing changed. Ask
+again only if the reason went away.
+
+**The grow plan ended `failed`: `…; the approved size 12g is recorded, so the next huta data ensure myapp prod (or release) finishes the growth`**:
+the growth began but a step failed on the host. The size is kept; the next release or the
+operator's `huta data ensure` completes it. Tell the owner.
+
+**`huta submit` answers `not enough disk for a 6g volume: …`**: the release would grow the
+volume to the registry's `data.size` and the host disk can't hold it. Tell the owner: the
+operator frees disk or lowers `data.size`.
+
 ### `huta maint`
 
 **`ConfigError: the live release of myapp/prod has no maint 'compact' (it has: vacuum)`**:
@@ -4766,14 +5068,15 @@ say which command and why.
 a maint always pins a copy first, for the undo; without a backup directory there is none.
 Tell the owner.
 
-**`ConfigError: the data volume of myapp/prod is 99 % full (12.0 MiB free) and maint compact needs 100.0 MiB free (its room); free room first (huta data rm|prune in cleanable directories) or ask the operator to grow data.size`**:
+**`ConfigError: the data volume of myapp/prod is 99 % full (12.0 MiB free) and maint compact needs 100.0 MiB free (its room); free room first (huta data rm|prune in cleanable directories) or grow the volume (huta data grow)`**:
 above 98 % a run starts only when its `room` fits. Free room first (cleanable `rm`/`prune`, a
-delete plan), or ask the operator to grow `data.size`. A maint that frees as it goes
+delete plan), or ask the owner to grow the volume (`huta data grow`). A maint that frees as it goes
 (deleting expired files) can say `room = "0"` in a release.
 
-**`ConfigError: the data volume of myapp/prod has 99 % of its inodes used (812 free) and maint compact needs room to write; remove files first (huta data rm|prune in cleanable directories) or ask the operator to grow data.size (a maint that only deletes can say room = "0")`**:
+**`ConfigError: the data volume of myapp/prod has 99 % of its inodes used (812 free) and maint compact needs room to write; remove files first (huta data rm|prune in cleanable directories) or grow the volume (huta data grow; a maint that only deletes can say room = "0")`**:
 the volume is out of files, not bytes: every file a maint writes needs an inode. Remove files
-(prune a cleanable cache, a delete plan) or ask the operator to grow the volume.
+(prune a cleanable cache, a delete plan) or ask the owner to grow the volume (`huta data grow`:
+a larger volume has more inodes).
 
 **`ConfigError: myapp/prod had 12 maint runs in the last 24 hours, the most the registry allows (data.maint_per_day = 12, failures included); try later or ask the operator`**:
 every run counts, failed ones too. Look at `huta maint myapp prod` for why earlier runs failed
@@ -4940,7 +5243,8 @@ host's press service. The owner approves on the command line instead.
 
 A press on **✅ Delete (copied aside first)** (a `🗑 DATA DELETE` plan) answers `Deleting in
 <project> → <target> (copied aside first)…` when it started the delete; the message is then
-edited with the outcome.
+edited with the outcome. A press on **✅ Grow** (a `💾 DATA GROW` plan) answers `Growing the
+data volume of <project> → <target>…`; the message is then edited with the outcome.
 
 **`huta: <ExceptionType>`**: the host failed while handling the press. The owner uses the command
 line; tell the operator.

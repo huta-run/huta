@@ -935,6 +935,144 @@ class DataDeleteCrash(unittest.TestCase):
                     stack.close()
 
 
+class DataGrowCrash(unittest.TestCase):
+    """An approved `huta data grow` (docs/PLAN-data-grow.md, R2), killed after every durable
+    step: the plan approved, the grow file written, the image truncated, losetup -c, resize2fs,
+    the plan applied. Then the monitor tick's sweep (or reconcile), and the invariants: the plan
+    is never left approved, it is applied, the image, the loop device and the filesystem all
+    have the approved size, the grow file records it, the site never stopped; a second sweep
+    and reconcile change nothing. The sweep and reconcile never grow inline: they start the
+    plan's recovery unit (huta data run-op), run here after them; the unit is crashed after each
+    of its own steps too, and the next sweep's unit finishes it."""
+
+    def fixture(self):
+        from contextlib import ExitStack
+        from unittest import mock
+        from tests.test_data_grow import GrowFixture
+        stack = ExitStack()
+        f = GrowFixture(stack)
+        host = f.h
+        real = S.Store.plan_transition
+
+        def g(st, pid, frm, to, msg=""):
+            real(st, pid, frm, to, msg)
+            host._op(f"plan {to}")
+        stack.enter_context(mock.patch.object(S.Store, "plan_transition", g))
+        return stack, f
+
+    def planned(self):
+        stack, f = self.fixture()
+        pid = f.grow("12g")["plan"]
+        return stack, f, pid
+
+    def approve(self, f, pid):
+        from huta import cli
+        st = f.h.store()
+        try:
+            cli._approve_plan(f.h.platform, f.registry, st, pid, "on the host")
+        finally:
+            st.db.close()
+
+    def sweep(self, f):
+        from huta import datagrow as DG
+        st = f.h.store()
+        try:
+            DG.sweep(f.h.platform, f.registry, st)
+        finally:
+            st.db.close()
+
+    def state(self, f, pid):
+        st = f.h.store()
+        try:
+            return st.plan_row(pid)["state"]
+        finally:
+            st.db.close()
+
+    def check(self, f, pid, where):
+        from huta import data as D
+        self.assertEqual(self.state(f, pid), "applied", f"{where}: plan")
+        self.assertEqual(f.img.stat().st_size, 12 << 30, f"{where}: image")
+        self.assertEqual(f.loop.state(), {"dev": 12 << 30, "fs": 12 << 30}, f"{where}: loop")
+        self.assertEqual(D.grown(f.h.platform, f.t)["bytes"], 12 << 30, f"{where}: grow file")
+        self.assertEqual(f.h.running(f.t), {"a": SHA1}, f"{where}: the site")
+        self.assertIsNone(recipe._phase_get(f.h.platform, f.t), f"{where}: phase file")
+
+    def clean_steps(self):
+        stack, f, pid = self.planned()
+        try:
+            base = len(f.h.ops())
+            self.approve(f, pid)
+            return f.h.ops()[base:]
+        finally:
+            stack.close()
+
+    def test_recovery_unit_crashes_too(self):
+        """Crashed after the grow file, the sweep's unit is itself killed after each of its
+        steps; the next sweep's unit finishes the growth."""
+        stack, f, pid = self.planned()
+        try:
+            base = len(f.h.ops())
+            code, _err = f.h.in_child(lambda: self.approve(f, pid), base + 2)
+            self.assertEqual(code, CRASH_EXIT)
+            n = len(f.h.ops())
+            self.sweep(f)
+            f.run_units()
+            unit_steps = f.h.ops()[n:]
+        finally:
+            stack.close()
+        self.assertIn("resize2fs", unit_steps)
+        for k, step in shard(unit_steps):
+            where = f"unit crash after step {k} ({step})"
+            with self.subTest(step=where):
+                stack, f, pid = self.planned()
+                try:
+                    base = len(f.h.ops())
+                    code, _err = f.h.in_child(lambda: self.approve(f, pid), base + 2)
+                    self.assertEqual(code, CRASH_EXIT)
+                    self.sweep(f)
+                    units, f.units = list(f.units), []
+                    base = len(f.h.ops())
+                    code, err = f.h.in_child(lambda: (f.units.extend(units), f.run_units()),
+                                             base + k)
+                    self.assertEqual(code, CRASH_EXIT, f"{where}: child ended early\n{err}")
+                    self.sweep(f)
+                    f.run_units()
+                    self.check(f, pid, where)
+                finally:
+                    stack.close()
+
+    def test_clean_run(self):
+        steps = self.clean_steps()
+        self.assertEqual(steps, ["plan approved", "grow file written", "truncate 12g",
+                                 "losetup -c", "resize2fs", "plan applied"])
+
+    def test_crash_after_every_step(self):
+        steps = self.clean_steps()
+        for how in ("sweep", "reconcile"):
+            for k, step in shard(steps):
+                where = f"crash after step {k} ({step}), then {how}"
+                with self.subTest(step=where):
+                    stack, f, pid = self.planned()
+                    try:
+                        base = len(f.h.ops())
+                        code, err = f.h.in_child(lambda: self.approve(f, pid), base + k)
+                        self.assertEqual(code, CRASH_EXIT, f"{where}: child ended early\n{err}")
+                        if how == "sweep":
+                            self.sweep(f)
+                        else:
+                            f.h.reconcile(f.project, f.t)
+                        f.run_units()
+                        self.check(f, pid, where)
+                        n = len(f.h.ops())
+                        self.sweep(f)
+                        f.h.reconcile(f.project, f.t)
+                        f.run_units()
+                        self.check(f, pid, f"{where}, settled twice")
+                        self.assertEqual(len(f.h.ops()), n, f"{where}: the second pass acted")
+                    finally:
+                        stack.close()
+
+
 class MaintCrash(unittest.TestCase):
     """A [[maint]] run (docs/PLAN-data-files.md, D4), killed after every durable step of its
     unit: the phase records, each container stopped, the quiet copy, the pin and its row, the

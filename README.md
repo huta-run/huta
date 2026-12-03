@@ -58,7 +58,8 @@ src/huta/        the huta command (Python 3.11+, standard library only)
   recipe.py      the web recipe, smoke checks, revert, reconcile, pruning
   runtime.py     what a container gets: env, secrets, egress wiring, data mount, hardening
   egress.py      the egress daemon (CONNECT allowlist, upstreams) and its policy
-  data.py        data volumes (loop-mounted ext4), consistent backups, import/export
+  data.py        data volumes (loop-mounted ext4), the disk room rule, backups, import/export
+  datagrow.py    growing a volume with the owner's tap (huta data grow)
   jobs.py        generated job and backup timers, running a job
   monitor.py     monitoring hooks: healthchecks, Bugsink and Matomo clients, ensure (partly built)
   cli.py         commands

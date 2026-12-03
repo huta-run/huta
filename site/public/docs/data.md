@@ -16,8 +16,9 @@ To **shrink** what must stay (compress old logs, `VACUUM` a database, recompress
 repo declares its own maintenance commands as `[[maint]]` in `app.toml`, and a box runs one on
 the live volume with `huta maint`, with no tap: the site stops, a copy is pinned, the command
 runs without network or secrets, the site starts again
-([step 10](#10-maint-the-repos-own-code-on-the-live-volume)). Beyond that, the operator grows
-the volume.
+([step 10](#10-maint-the-repos-own-code-on-the-live-volume)). When the data really grows, a box
+asks the owner to **grow the volume** with `huta data grow`: one tap, grown online, the site keeps
+running ([step 11](#11-the-volume-is-too-small-ask-to-grow-it)).
 
 ## 1. The warning
 
@@ -26,7 +27,7 @@ blocks **or** inodes reach the registry's `data.warn` (default 85 %), and again 
 99 %, the owner gets one Telegram message, where release messages go:
 
 ```
-💾 shop/prod data 91% used (1.8 of 2 GiB, inodes 12%); in cleanable dirs: 0.4 GiB (huta data rm|prune); the host disk can grow it to 6 GiB (data.size, huta data ensure)
+💾 shop/prod data 91% used (1.8 of 2 GiB, inodes 12%); in cleanable dirs: 0.4 GiB (huta data rm|prune); the host disk can grow it to 6 GiB (huta data grow)
 ```
 
 - Each level is said **once**. It is said again only after use has fallen 5 points below it
@@ -37,9 +38,13 @@ blocks **or** inodes reach the registry's `data.warn` (default 85 %), and again 
   directories, from the last `huta data du` of the whole volume (yours, another box's or the
   operator's), if that ran within a day and no `rm` or `prune` ran since. Without such a `du`
   the clause is left out: the warning itself never walks the volume.
-- "the host disk can grow it to N GiB" is how far the operator could grow `data.size` today,
-  with every other volume full and a reserve kept. "the host disk has no room to grow it" means
-  growing isn't an option: room must come from the data.
+- "the host disk can grow it to N GiB (huta data grow)" is the largest size `huta data grow`
+  may ask for today (step 11): what the host disk allows with every other volume on it full and
+  the host's reserve kept, capped by the registry's `data.grow_max`. When the disk allows more
+  than the cap, the warning says so (`… above data.grow_max (8 GiB): ask the operator`); when
+  `data.grow` is off for the target, it says `huta data grow is off for it: ask the operator`.
+  "the host disk has no room to grow it" means growing isn't an option: room must come from
+  the data.
 - Without Telegram on the host, the warning is only an event (`data-warn`) on the host,
   where the operator sees it in `huta log`.
   Nobody is told, so check `huta status` yourself after a deploy that writes a lot.
@@ -653,7 +658,8 @@ recovery point is kept 7 days after the run, then removed (an event says so).
   (`"0"` only for a command that frees as it goes, like deleting expired files). On a volume
   above 98 % of its blocks huta refuses to start it unless `room` fits the free space, and
   above 98 % of its inodes unless `room = "0"` (any new file needs an inode): free room first
-  ([steps 5–9](#5-cleanable-directories)) or ask the operator to grow `data.size`.
+  ([steps 5–9](#5-cleanable-directories)) or grow the volume
+  ([step 11](#11-the-volume-is-too-small-ask-to-grow-it)).
 - **No network, no secrets.** It can't call an API, fetch a model or reach your database
   server; it works on the files of the volume with what is in the image. Don't read a secret
   from the env: it isn't there.
@@ -678,6 +684,120 @@ recovery point is kept 7 days after the run, then removed (an event says so).
   for it.
 - There is no `huta data exec` and no shell: only what a release declares runs.
 
+## 11. The volume is too small: ask to grow it
+
+```
+huta data grow <project> <target> <size>
+```
+
+`<size>` is the new size of the whole volume, like `12g` or `1536m` (not the amount to add). It
+asks the owner; nothing changes until the owner approves. On approval the host grows the volume
+**online**: the site keeps running, no release is needed, and the app sees the larger
+filesystem at once. A volume **never shrinks**, so ask for what the data needs for the next
+months, with the `du` figures as your reason.
+
+### The request
+
+```
+$ huta data grow shop prod 12g
+shop/prod data grow 12g
+PLANNED: plan 4c1d9e2a asks the owner to grow the volume 2 GiB → 12 GiB (it can't be shrunk later)
+host disk: 252 GiB free, needs 22 GiB with the 10 GiB reserve
+the owner approves it in Telegram within 30 minutes (or huta approve 4c1d9e2a on the host); see it with huta data runs shop prod
+on approval the volume grows online: the site keeps running
+(plan 4c1d9e2a: the volume grows only when the owner approves it; huta data runs shop prod shows its outcome)
+```
+
+Before it makes the plan the host checks: the target has a data volume and it is mounted; the
+registry's `data.grow` is on (the default); `<size>` is at least 64 MiB larger than the volume
+is now; it is at
+most the registry's `data.grow_max` (default 64 GiB, never above 512 GiB); the host disk can hold
+it (below); no other grow plan of the target is waiting or being applied; and the target had
+fewer than 3 grow requests in the last 24 hours (failed and rejected ones count). Any refusal
+is in the [table below](#refusals).
+
+### What the owner sees
+
+One Telegram message (where release messages go), with one button to grow and one to reject:
+
+```
+💾 DATA GROW shop → prod  ·  4c1d9e2a
+2 GiB → 12 GiB (cannot be shrunk later)
+used 1.8 of 2.0 GiB
+host disk: 252 GiB free, needs 22 GiB with the 10 GiB reserve
+asked by box dev (pull)
+the volume grows online: the site keeps running
+⏳ waiting for approval · until 14:32
+sudo huta approve 4c1d9e2a
+[✅ Grow]  [❌ Reject]
+```
+
+The plan expires after 30 minutes (then ask again). Tell the owner why you asked: what `du`
+showed and how fast it grows. The operator can also approve it on the host with
+`huta approve <id>`, or ask for a growth there with the same `huta data grow` command.
+
+### What happens on approve
+
+1. The host checks the plan again (`data.grow`, `data.grow_max`, your box's grant) and the
+   disk again: a disk that filled since the request fails the plan with the reason, and nothing
+   changes.
+2. It records the approved size on the host, **before** anything changes on the disk. From then
+   on the volume's size is the larger of the registry's `data.size` and this approved size: every
+   later release and `huta data ensure` keep it. The registry file stays the operator's: huta
+   never rewrites it.
+3. It grows the image file, the loop device and the ext4 filesystem, online.
+4. The plan becomes `applied` and the owner gets `💾 shop/prod data grown to 12 GiB`.
+
+Before the plan becomes `applied` the host checks that the filesystem really has the new
+size; any failure ends the plan `failed` with the reason. If the host is interrupted during the
+growth (a restart, a crash), the next monitor tick (each minute), or the next release, starts a
+recovery of its own on the host (a systemd unit that may run up to 50 minutes, one per target)
+that finishes it: each step looks at what is really there, so nothing is done twice; the plan
+then ends `applied … (finished after an interruption)`. `huta status` shows the new size in its `data:` line, and `huta data runs` lists
+grow plans and their outcomes after the delete plans and maint runs:
+
+```
+shop/prod grow plans (newest first):
+4c1d9e2a  12-03 14:02  applied      box dev (pull)  2 GiB → 12 GiB
+    data volume grown to 12g
+```
+
+### The disk and the reserve
+
+Data volumes are sparse files on the host's disk: a 12 GiB volume takes on disk only what the
+app wrote. So the host could promise more volume space than the disk has, and when the volumes
+filled up, every volume and the host itself would run out of space together. To avoid that, huta
+grows (or creates) a volume only if the disk could hold **every** huta volume on it full, and
+still keep a **reserve** free.
+
+The reserve is for everything else on that disk that keeps writing: the images of the next
+releases (a docker pull is 1–4 GB per image), the build cache, the logs (huta's own up to 2 GiB
+by default, plus journald), OS updates, and backup copies when they share the disk. Those don't
+grow with the size of the disk but with what the host runs, so the reserve is a fixed amount,
+not a percentage. The default is **10 GiB**: a couple of releases' images, the logs and an OS
+update, about twice over. The operator sets it for the host with `[disk] reserve` in
+`huta.toml` (a small VPS might use `"4g"`, a busy build host more). The filesystem's own 5 %
+kept for root comes on top: huta counts only what ordinary writes can use.
+
+"needs 22 GiB" in the plan is that rule: the 12 GiB the volume may hold, minus what it already
+uses, plus what the other volumes on the disk may still fill, plus the reserve. The host checks
+the reserve again on approval and in every release that grows the volume, and its monitor tells
+the owner when a disk falls under the reserve or the volumes could fill more than it has. When
+the disk can't hold your size, ask for less, or free room in the data (steps 5–10); freeing
+space on the host is the operator's job.
+
+### In a release
+
+When the operator raises `data.size` in the registry instead, the next release grows the
+volume, and its plan says so in a line of its own, so the owner sees it before the tap:
+
+```
+💾 data volume grows 2 GiB → 6 GiB (cannot be shrunk later)
+```
+
+The disk is checked when the plan is made: a release whose growth the disk can't hold is refused
+at `huta submit` with `not enough disk for a 6g volume: …`, before anyone approves it.
+
 ## What to do next
 
 1. **Is it the app's own leftovers?** Caches, temp files, old logs, stale imports. If they sit
@@ -693,15 +813,16 @@ recovery point is kept 7 days after the run, then removed (an event says so).
    a job, or a step in the app. Most shrinking needs free room first: gzip writes the new file
    before it removes the old one, and `VACUUM` needs room the size of the database. On a full
    disk, free room (step 1) or grow the volume (step 3) first.
-3. **Is it real growth?** Tell the owner what `du` showed and ask the operator to raise
-   `data.size` in the registry (never shrink). The next release or `huta data ensure` applies it.
-   The warning says how far the host disk allows.
+3. **Is it real growth?** Ask the owner to grow the volume: `huta data grow <p> <t> <size>`
+   ([step 11](#11-the-volume-is-too-small-ask-to-grow-it)), with what `du` showed as the reason
+   when you tell the owner. A volume never shrinks, so ask for what the next months need, not
+   ten times that. The warning says how far the host disk allows.
 4. **A deleted file can keep its room.** A process that still holds a deleted file open keeps
    its blocks until it ends. If use doesn't drop after a cleanup (the answer's open-files
    note), the next release (or the operator's `huta restart`) gives the room back.
 5. **The release itself fails on a full disk.** A new release can't free room if it can't pass
-   `/healthz`: make `/healthz` cope with a full disk (read-only checks), or ask the operator to
-   grow the volume first.
+   `/healthz`: make `/healthz` cope with a full disk (read-only checks), or grow the volume
+   first (`huta data grow`: it doesn't need a release).
 
 ## Refusals
 
@@ -753,6 +874,27 @@ Deletes outside cleanable (step 9):
 | `a release or data operation of <p>/<t> was interrupted; the operator runs huta reconcile <p> <t> first` | tell the owner |
 | at approval: `a release went live since the delete was planned; ask for the delete again` (also: `the manifest changed since planning`, `box <box> is no longer granted <p>`, `… turned off (data.rm) since planning`) | the plan is superseded; run the request again if it still makes sense |
 
+`huta data grow` (step 11):
+
+| Answer | What to do |
+|---|---|
+| `<p>/<t> has no data volume` | the target has no data volume: the operator gives it one in the registry |
+| `growing the data volume of <p>/<t> with huta data grow is off (the registry's data.grow); ask the operator` | the operator grows this target's volume only by hand; ask, with the `du` figures |
+| `size '<size>': a size like 4g or 1536m, at most 512g` | give the new total size with `m` or `g` |
+| `<p>/<t> data is 2 GiB already; ask for a larger size (volumes never shrink)` | `<size>` is the new total, not an increment: ask for more than the volume has |
+| `<p>/<t> data is 2 GiB; ask for at least 2112m (a growth adds at least 64 MiB)` | ask for at least that much |
+| `another volume or snapshot is being admitted on this host (the admission lock); try again in a minute` (in a `failed` outcome, with `; nothing changed`) | another growth or snapshot was checking the same disk; ask again |
+| `12g is above the 8 GiB this target may grow to with huta data grow (the registry's data.grow_max); ask the operator` | ask for at most that, or ask the operator to raise `data.grow_max` or `data.size` |
+| `the host disk can't hold a 70g volume: 30 GiB free, 80 GiB needed (every volume full, plus the 10 GiB reserve); free space on the host or ask the operator` | ask for less (the warning's "can grow it to" is the most), free room in the data instead (steps 5–10), or tell the owner the host disk needs room |
+| `the data volume of <p>/<t> is not mounted; ask the operator (huta data ensure <p> <t>)` | tell the owner |
+| `a grow plan of <p>/<t> is open: <id> waits for the owner (…)` / `… is being applied` | one at a time: wait for the owner's answer or the outcome (`huta data runs`), or 30 minutes |
+| `<p>/<t> had 3 grow requests in the last 24 hours (at most 3, failed and rejected ones count); try again later or ask the operator` | wait; ask the owner what was wrong with the earlier ones |
+| `a data operation of <p>/<t> is running; try again` | try again in a few seconds |
+| `box <box> is not the configured pull container; ask the operator` (or `is no longer enrolled`) | your box no longer reaches the host the way it asked |
+| outcome `failed`: `not enough disk for a 12g volume: …; nothing changed` (also `huta data grow was turned off (data.grow) since planning`, `the registry's data.grow_max is … now`) | the disk or the registry changed after you asked; nothing changed. Ask again if it still makes sense |
+| outcome `failed`: `…; the approved size 12g is recorded, so the next huta data ensure <p> <t> (or release) finishes the growth` | the growth started but a step failed (the volume was unmounted, a tool failed, `the filesystem is 2 GiB after resize2fs, not 12 GiB`); the next release or the operator's `huta data ensure` completes it. Tell the owner |
+| `huta submit`: `not enough disk for a 6g volume: …` | the release would grow the volume and the disk can't hold it; tell the owner (the operator lowers `data.size` or frees disk) |
+
 `huta maint` (step 10):
 
 | Answer | What to do |
@@ -761,8 +903,8 @@ Deletes outside cleanable (step 9):
 | `maint is off for <p>/<t> (the registry's data.maint); ask the operator` | the operator doesn't allow box maint on this target; ask, and say why |
 | `nowhere to pin a recovery point before the maint (no [backup] on the host); ask the operator` | the host has no backup directory, so there is no undo: no run. Tell the owner |
 | `nothing is live for <p>/<t>: [[maint]] comes from the live release` | release first |
-| `the data volume of <p>/<t> is 99 % full (12.0 MiB free) and maint <name> needs 100.0 MiB free (its room); free room first …` | free room in cleanable directories (steps 5–7) or with a delete plan (step 9), or ask the operator to grow `data.size`; then run it again |
-| `the data volume of <p>/<t> has 99 % of its inodes used (812 free) and maint <name> needs room to write; remove files first …` | too many files, not too many bytes: remove files (prune a cleanable cache, a delete plan), or ask the operator to grow `data.size`. A maint that only deletes may say `room = "0"` in a release |
+| `the data volume of <p>/<t> is 99 % full (12.0 MiB free) and maint <name> needs 100.0 MiB free (its room); free room first …` | free room in cleanable directories (steps 5–7) or with a delete plan (step 9), or grow the volume (`huta data grow`, step 11); then run it again |
+| `the data volume of <p>/<t> has 99 % of its inodes used (812 free) and maint <name> needs room to write; remove files first …` | too many files, not too many bytes: remove files (prune a cleanable cache, a delete plan), or grow the volume (`huta data grow`: a larger ext4 volume has more inodes). A maint that only deletes may say `room = "0"` in a release |
 | `<p>/<t> had 12 maint runs in the last 24 hours, the most the registry allows (data.maint_per_day = 12, failures included); try later or ask the operator` | wait; look at `huta maint <p> <t>` for why the earlier runs failed before you try again |
 | `a maint run of <p>/<t> is being applied (<id>); one data operation at a time …` / `an approved delete of <p>/<t> is being applied …` | wait for its outcome (`huta maint <p> <t> --result <id>`, `huta data runs`) |
 | `busy: a release, backup or job of <p>/<t> is running; try again` | wait for it, then run the same command again |

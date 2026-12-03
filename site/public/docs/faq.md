@@ -413,6 +413,49 @@ files back (`huta data undo`) or keep it so.
 target stops while the files are copied aside and deleted, so nothing writes meanwhile, and
 starts again after. If the operator had stopped the target (`huta stop`), it stays stopped.
 
+### `huta data grow`
+
+**`ConfigError: myapp/prod data is 2 GiB already; ask for a larger size (volumes never shrink)`**:
+`<size>` is the volume's new total size, not the amount to add. Ask for more than it has.
+
+**`ConfigError: myapp/prod data is 2 GiB; ask for at least 2112m (a growth adds at least 64 MiB)`**:
+a growth adds at least 64 MiB (ext4 grows in whole block groups). Ask for that much or more.
+
+**`ConfigError: 70g is above the 64 GiB this target may grow to with huta data grow (the registry's data.grow_max); ask the operator`**:
+the operator caps what a tap may grow it to. Ask for less, or ask the operator (with your `du`
+figures) to raise `data.grow_max` or `data.size`.
+
+**`ConfigError: the host disk can't hold a 70g volume: 30 GiB free, 80 GiB needed (every volume full, plus the 10 GiB reserve); free space on the host or ask the operator`**:
+the host grows a volume only while its disk could hold every huta volume full and keep its
+reserve for releases, logs and backups. Ask for less (the data warning's "the host disk can
+grow it to N GiB" is the most it can be today), free room in the data, or tell the owner the
+host disk needs room.
+
+**`ConfigError: growing the data volume of myapp/prod with huta data grow is off (the registry's data.grow); ask the operator`**:
+the operator grows this target only by hand. Tell the owner what you need and why.
+
+**`ConfigError: a grow plan of myapp/prod is open: 4c1d9e2a waits for the owner (it expires 30 minutes after it was made); the owner rejects or approves it first`**:
+one at a time. Wait for the owner, or for the 30 minutes.
+
+**`ConfigError: myapp/prod had 3 grow requests in the last 24 hours (at most 3, failed and rejected ones count); try again later or ask the operator`**:
+ask the owner why the earlier ones were rejected before you ask again.
+
+**`ConfigError: size '12': a size like 4g or 1536m, at most 512g`** (or, from the request
+check, `RequestError: bad size`): give the new size with its unit.
+
+**The grow plan ended `failed`: `not enough disk for a 12g volume: …; nothing changed`**: the
+host disk filled between your request and the owner's tap (also `huta data grow was turned off
+(data.grow) since planning`, `the registry's data.grow_max is … now`). Nothing changed. Ask
+again only if the reason went away.
+
+**The grow plan ended `failed`: `…; the approved size 12g is recorded, so the next huta data ensure myapp prod (or release) finishes the growth`**:
+the growth began but a step failed on the host. The size is kept; the next release or the
+operator's `huta data ensure` completes it. Tell the owner.
+
+**`huta submit` answers `not enough disk for a 6g volume: …`**: the release would grow the
+volume to the registry's `data.size` and the host disk can't hold it. Tell the owner: the
+operator frees disk or lowers `data.size`.
+
 ### `huta maint`
 
 **`ConfigError: the live release of myapp/prod has no maint 'compact' (it has: vacuum)`**:
@@ -427,14 +470,15 @@ say which command and why.
 a maint always pins a copy first, for the undo; without a backup directory there is none.
 Tell the owner.
 
-**`ConfigError: the data volume of myapp/prod is 99 % full (12.0 MiB free) and maint compact needs 100.0 MiB free (its room); free room first (huta data rm|prune in cleanable directories) or ask the operator to grow data.size`**:
+**`ConfigError: the data volume of myapp/prod is 99 % full (12.0 MiB free) and maint compact needs 100.0 MiB free (its room); free room first (huta data rm|prune in cleanable directories) or grow the volume (huta data grow)`**:
 above 98 % a run starts only when its `room` fits. Free room first (cleanable `rm`/`prune`, a
-delete plan), or ask the operator to grow `data.size`. A maint that frees as it goes
+delete plan), or ask the owner to grow the volume (`huta data grow`). A maint that frees as it goes
 (deleting expired files) can say `room = "0"` in a release.
 
-**`ConfigError: the data volume of myapp/prod has 99 % of its inodes used (812 free) and maint compact needs room to write; remove files first (huta data rm|prune in cleanable directories) or ask the operator to grow data.size (a maint that only deletes can say room = "0")`**:
+**`ConfigError: the data volume of myapp/prod has 99 % of its inodes used (812 free) and maint compact needs room to write; remove files first (huta data rm|prune in cleanable directories) or grow the volume (huta data grow; a maint that only deletes can say room = "0")`**:
 the volume is out of files, not bytes: every file a maint writes needs an inode. Remove files
-(prune a cleanable cache, a delete plan) or ask the operator to grow the volume.
+(prune a cleanable cache, a delete plan) or ask the owner to grow the volume (`huta data grow`:
+a larger volume has more inodes).
 
 **`ConfigError: myapp/prod had 12 maint runs in the last 24 hours, the most the registry allows (data.maint_per_day = 12, failures included); try later or ask the operator`**:
 every run counts, failed ones too. Look at `huta maint myapp prod` for why earlier runs failed
@@ -601,7 +645,8 @@ host's press service. The owner approves on the command line instead.
 
 A press on **✅ Delete (copied aside first)** (a `🗑 DATA DELETE` plan) answers `Deleting in
 <project> → <target> (copied aside first)…` when it started the delete; the message is then
-edited with the outcome.
+edited with the outcome. A press on **✅ Grow** (a `💾 DATA GROW` plan) answers `Growing the
+data volume of <project> → <target>…`; the message is then edited with the outcome.
 
 **`huta: <ExceptionType>`**: the host failed while handling the press. The owner uses the command
 line; tell the operator.

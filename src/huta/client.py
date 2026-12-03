@@ -19,7 +19,9 @@
                                                cleanable directories at once, without a
                                                tap; elsewhere a plan the owner approves
                                                (the files are copied aside first)
-  huta data runs <project> <target>            those plans and the maint runs, newest first
+  huta data runs <project> <target>            those plans, the maint runs and grow plans
+  huta data grow <project> <target> <size>     ask the owner to grow the volume (e.g. 12g;
+                                               one tap, grown online, never shrunk)
   huta maint <project> <target>                the live release's [[maint]] and recent runs
   huta maint <project> <target> <name> [--wait]   run one on the live data: no tap (the owner
                                                approved it with the release); the site stops
@@ -520,6 +522,10 @@ def cmd_data(a) -> int:
     if a.action == "runs":
         if a.paths or a.older_than or a.name or a.dry_run or a.depth is not None:
             raise ClientError("huta data runs <project> <target>")
+    elif a.action == "grow":
+        if len(a.paths) != 1 or a.older_than or a.name or a.dry_run or a.depth is not None:
+            raise ClientError("huta data grow <project> <target> <size>   (e.g. 12g)")
+        fields["size"] = a.paths[0]
     elif a.action in ("du", "ls"):
         if len(a.paths) > 1:
             raise ClientError(f"huta data {a.action} <project> <target> [DIR]")
@@ -557,7 +563,9 @@ def cmd_data(a) -> int:
         print("(stopped at the host's budget: run the same command again to go on)",
               file=sys.stderr)
     if ans.get("ok") and ans.get("plan"):
-        print(f"(plan {ans['plan']}: nothing is deleted until the owner approves it; "
+        what = "the volume grows only when" if a.action == "grow" else \
+            "nothing is deleted until"
+        print(f"(plan {ans['plan']}: {what} the owner approves it; "
               f"huta data runs {a.project} {a.target} shows its outcome)", file=sys.stderr)
     return rc
 
@@ -1046,6 +1054,7 @@ this box: {where}
   huta data du <project> <target> [DIR]   what fills the data volume (ls DIR: its files)
   huta data rm|prune <project> <target> …   free room (--dry-run first): cleanable dirs at
                                 once, elsewhere a plan the owner approves (huta data runs)
+  huta data grow <project> <target> <size>   ask the owner to grow the volume (one tap)
   huta maint <project> <target> [name]   the live release's [[maint]]: list, or run one on
                                 the live data (no tap; the site stops while it runs)
   huta secret set <project> <NAME>   send a secret's value (stdin); live after an approved release
@@ -1095,11 +1104,14 @@ def main(argv=None) -> int:
     s = sub.add_parser("data", help="the target's data volume: du (sizes, file counts), ls (one "
                                     "directory, where the host allows names), rm and prune "
                                     "(in the live release's cleanable directories at once; "
-                                    "elsewhere a plan the owner approves), runs (those plans)")
-    s.add_argument("action", choices=["du", "ls", "rm", "prune", "runs"]); s.add_argument("project")
+                                    "elsewhere a plan the owner approves), runs (those plans), "
+                                    "grow (ask the owner to grow the volume)")
+    s.add_argument("action", choices=["du", "ls", "rm", "prune", "runs", "grow"])
+    s.add_argument("project")
     s.add_argument("target")
     s.add_argument("paths", nargs="*", help="du/ls/prune: a directory relative to the data path "
-                                            "(du/ls default: the top); rm: the paths to remove")
+                                            "(du/ls default: the top); rm: the paths to remove; "
+                                            "grow: the new size (12g)")
     s.add_argument("--depth", type=int, help="du: directory levels (default 2; max 3, or 4 "
                                              "where names are allowed)")
     s.add_argument("--older-than", dest="older_than",
