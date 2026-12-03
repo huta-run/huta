@@ -1784,18 +1784,20 @@ def approve_minutes(r) -> int:
 
 def approve_unit_argv(rid: str, r) -> list[str]:
     """The transient unit a ✅ press starts. A plain (simple) service returns from systemd-run
-    at once, so the press is answered; its bound is RuntimeMaxSec (TimeoutStartSec would not
-    apply to a simple service): the release's or plan's approve_minutes."""
-    return ["systemd-run", f"--unit=huta-approve-{rid}", "--collect", "--quiet",
-            f"--property=RuntimeMaxSec={approve_minutes(r)}min",
+    at once, so the press is answered. Only a data-grow plan's unit is bounded (RuntimeMaxSec,
+    approve_minutes): its apply is idempotent and a recovery unit finishes it. A release is not
+    killed on a timer: its steps carry their own timeouts (a data copy may take hours), and a
+    release killed while its old slot is stopped would leave the site down until reconcile."""
+    bound = ([f"--property=RuntimeMaxSec={approve_minutes(r)}min"]
+             if "kind" in r.keys() and r["kind"] == "data-grow" else [])
+    return ["systemd-run", f"--unit=huta-approve-{rid}", "--collect", "--quiet", *bound,
             "/usr/local/sbin/huta", "approve", rid, "--via", "telegram"]
 
 
 def rollback_unit_argv(rid: str, r) -> list[str]:
-    """The transient unit a ↩️ press starts (bounded as approve_unit_argv, plus planning)."""
+    """The transient unit a ↩️ press starts: not bounded, like a release's (approve_unit_argv)."""
     return ["systemd-run", f"--unit=huta-rollback-{rid}-{int(time.time())}",
             "--collect", "--quiet",
-            f"--property=RuntimeMaxSec={approve_minutes(r) + 10}min",
             "/usr/local/sbin/huta", "rollback", r["project"], r["target"], "--press", rid]
 
 

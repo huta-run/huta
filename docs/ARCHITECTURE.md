@@ -910,10 +910,12 @@ for unattended releases (`ready`, `blocks`, `--ack`). Job checks (milestone 3) a
   `cmd_press` starts `huta rollback <p> <t> --press <release>` as a transient unit
   (`cli.rollback_unit_argv`; a ✅ press starts `huta approve <id> --via telegram` the same way,
   `cli.approve_unit_argv`). Both are plain services, so `systemd-run` returns at once and the
-  press is answered; each is bounded by `RuntimeMaxSec` (`approve_minutes`: a release's worst
-  case, 30 min for a snapshot, 45 for a data grow, 6 h for restore/postgres, else 20; the
-  rollback +10), which systemd enforces on a running service (`TimeoutStartSec`, used before,
-  does not bound a simple service). The rollback unit, under
+  press is answered. Only a data-grow plan's unit is bounded (`RuntimeMaxSec` 45 min,
+  `approve_minutes`; its apply is idempotent and a recovery unit finishes it). A release's and
+  a rollback's units are not killed on a timer: their steps carry their own timeouts (a data
+  copy may take hours), and a release killed while its old slot is stopped would leave the
+  site down until `reconcile`. (`TimeoutStartSec`, used before, never bounded these simple
+  services either.) The rollback unit, under
   the target and secrets locks refuses unless that episode is still live and the fixed release
   is still retired with its images on the host, else plans the rollback of exactly that release
   and records `action = rollback-planned:<id>`. Then the plan's message is posted, and the plan

@@ -306,7 +306,7 @@ class Press(Base):
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0][-5:], ["rollback", "hello", "prod", "--press", self.r2])
         self.assertEqual(runs[0][2:4], ["--collect", "--quiet"])
-        self.assertRegex(runs[0][4], r"^--property=RuntimeMaxSec=\d+min$")
+        self.assertNotIn("RuntimeMaxSec", " ".join(runs[0]))
         self.assertEqual(self.state(self.r2), S.LIVE, "not rejected")
 
 

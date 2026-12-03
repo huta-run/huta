@@ -454,9 +454,13 @@ class Approve(Base):
                          ["systemd-run", f"--unit=huta-approve-{pid}", "--collect", "--quiet",
                           "--property=RuntimeMaxSec=45min", "/usr/local/sbin/huta", "approve",
                           pid, "--via", "telegram"])
+        # A release's and a rollback's units are not killed on a timer (a data copy may take
+        # hours, and a release killed while its old slot is stopped leaves the site down).
         argv = cli.rollback_unit_argv(f.r1, f.st.release(f.r1))
-        self.assertIn("--property=RuntimeMaxSec=", " ".join(argv))
+        self.assertNotIn("RuntimeMaxSec", " ".join(argv))
         self.assertNotIn("TimeoutStartSec", " ".join(argv))
+        argv = cli.approve_unit_argv(f.r1, f.st.release(f.r1))
+        self.assertNotIn("RuntimeMaxSec", " ".join(argv))
 
     def test_unit_lock_waits_share_one_deadline(self):
         f = self.f
